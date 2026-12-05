@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+data/index.pkl
+data/corpus.jsonl
+_shots/
+server.log
+*.log
+web/data/
+web/engine.js

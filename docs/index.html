@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiniSearch · 中文搜索引擎</title>
+<style>
+  :root{
+    --bg:#ffffff; --bg2:#f7f8fa; --line:#e5e7eb; --fg:#111827; --fg2:#6b7280;
+    --accent:#0f766e; --accent-soft:#ccfbf1; --em:#b45309; --em-bg:#fef3c7;
+    --radius:10px; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#0b0f14; --bg2:#131a22; --line:#243040; --fg:#e6edf3; --fg2:#8b98a5;
+           --accent:#2dd4bf; --accent-soft:#0f2f2c; --em:#fbbf24; --em-bg:#3a2d08; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:920px;margin:0 auto;padding:0 20px 80px}
+
+  header{padding:28px 0 18px;border-bottom:1px solid var(--line);margin-bottom:24px}
+  .brand{display:flex;align-items:baseline;gap:10px}
+  .brand h1{margin:0;font-size:22px;letter-spacing:-.3px}
+  .brand .sub{color:var(--fg2);font-size:13px}
+  .nav{display:flex;gap:18px;margin-top:14px;font-size:14px}
+  .nav a{color:var(--fg2)}
+  .nav a.on{color:var(--accent);font-weight:600}
+
+  .searchbar{display:flex;gap:8px;margin:20px 0 12px}
+  .searchbar input{flex:1;padding:13px 16px;font-size:16px;border:1.5px solid var(--line);
+    border-radius:var(--radius);background:var(--bg2);color:var(--fg);outline:none;transition:.15s}
+  .searchbar input:focus{border-color:var(--accent);background:var(--bg)}
+  .searchbar button{padding:0 26px;font-size:15px;font-weight:600;border:none;
+    border-radius:var(--radius);background:var(--accent);color:#fff;cursor:pointer}
+  .searchbar button:hover{filter:brightness(1.08)}
+
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+    font-size:13px;color:var(--fg2);margin-bottom:18px}
+  .chip{padding:4px 11px;border:1px solid var(--line);border-radius:999px;
+    cursor:pointer;background:var(--bg2);color:var(--fg2);font-size:12.5px;transition:.12s}
+  .chip:hover{border-color:var(--accent);color:var(--accent)}
+  .chip.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .spacer{flex:1}
+
+  .meta{font-size:13px;color:var(--fg2);margin:0 0 16px;display:flex;
+    flex-wrap:wrap;gap:14px;align-items:center}
+  .meta b{color:var(--fg);font-weight:600}
+
+  .hit{padding:16px 0;border-bottom:1px solid var(--line)}
+  .hit:last-child{border-bottom:none}
+  .hit h3{margin:0 0 5px;font-size:17px;font-weight:600;line-height:1.4}
+  .hit h3 a{color:var(--fg)}
+  .hit h3 a:hover{color:var(--accent)}
+  .url{font-size:12px;color:var(--fg2);font-family:var(--mono);margin-bottom:6px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .snippet{color:var(--fg2);font-size:14px;margin:0}
+  .snippet em{font-style:normal;background:var(--em-bg);color:var(--em);
+    padding:1px 2px;border-radius:3px;font-weight:600}
+  .tags{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+  .tag{font-size:11.5px;padding:2px 8px;border-radius:4px;
+    background:var(--bg2);color:var(--fg2);border:1px solid var(--line)}
+  .tag.score{font-family:var(--mono);color:var(--accent);border-color:var(--accent)}
+  .tag.titlehit{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+
+  .panel{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px 18px;margin:16px 0;font-size:13.5px}
+  .panel h4{margin:0 0 10px;font-size:13px;text-transform:uppercase;
+    letter-spacing:.6px;color:var(--fg2);font-weight:600}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px}
+  .kv dt{color:var(--fg2)}
+  .kv dd{margin:0;font-family:var(--mono);font-size:12.5px;word-break:break-all}
+  .terms{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+  .term{font-family:var(--mono);font-size:12px;padding:2px 8px;border-radius:4px;
+    background:var(--bg);border:1px solid var(--line)}
+  .term .w{color:var(--fg2);font-size:11px}
+  .term.go{cursor:pointer}
+  .term.go:hover{border-color:var(--accent);color:var(--accent)}
+  .term.go:active{transform:scale(.97)}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
+  th{font-weight:600;color:var(--fg2);font-size:12px;text-transform:uppercase;
+    letter-spacing:.4px;background:var(--bg2)}
+  td.num{font-family:var(--mono);text-align:right}
+  tr.best td{background:var(--accent-soft);font-weight:600}
+
+  .empty{text-align:center;padding:50px 20px;color:var(--fg2)}
+  .empty .big{font-size:40px;margin-bottom:10px;opacity:.4}
+  .loading{color:var(--fg2);font-size:13px;padding:10px 0}
+  .err{color:#dc2626;font-size:13px}
+  h2{font-size:17px;margin:28px 0 10px}
+  .hint{font-size:12.5px;color:var(--fg2);margin-top:6px}
+  .bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:4px}
+  .bar i{display:block;height:100%;background:var(--accent);border-radius:3px}
+
+  /* ---------- 语料库页面 ---------- */
+  .cat-card{border:1px solid var(--line);border-radius:var(--radius);
+    margin-bottom:14px;overflow:hidden;background:var(--bg)}
+  .cat-head{display:flex;align-items:center;gap:12px;padding:13px 16px;
+    background:var(--bg2);cursor:pointer;user-select:none}
+  .cat-head:hover{background:var(--accent-soft)}
+  .cat-head h3{margin:0;font-size:15px;font-weight:600;flex:0 0 auto}
+  .cat-head .cnt{font-size:12px;color:var(--fg2);font-family:var(--mono)}
+  .cat-head .arrow{color:var(--fg2);font-size:12px;transition:.15s;margin-left:auto}
+  .cat-card.open .cat-head .arrow{transform:rotate(90deg)}
+  .cat-body{padding:14px 16px;display:none;border-top:1px solid var(--line)}
+  .cat-card.open .cat-body{display:block}
+  .kw-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  .kw{font-size:12.5px;padding:3px 9px;border-radius:5px;background:var(--bg2);
+    border:1px solid var(--line);cursor:pointer;transition:.12s}
+  .kw:hover{border-color:var(--accent);color:var(--accent)}
+  .kw .n{color:var(--fg2);font-size:11px;margin-left:3px}
+  .doc-list{max-height:340px;overflow-y:auto;border:1px solid var(--line);
+    border-radius:6px}
+  .doc-row{display:flex;gap:10px;padding:7px 11px;font-size:13px;
+    border-bottom:1px solid var(--line);cursor:pointer}
+  .doc-row:last-child{border-bottom:none}
+  .doc-row:hover{background:var(--bg2)}
+  .doc-row .id{flex:0 0 42px;color:var(--fg2);font-family:var(--mono);font-size:11.5px}
+  .doc-row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .doc-row .m{flex:0 0 auto;color:var(--fg2);font-size:11.5px;font-family:var(--mono)}
+  .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
+    gap:10px;margin-bottom:18px}
+  .stat-box{border:1px solid var(--line);border-radius:8px;padding:11px 13px;background:var(--bg2)}
+  .stat-box .v{font-size:20px;font-weight:600;font-family:var(--mono);color:var(--accent)}
+  .stat-box .l{font-size:11.5px;color:var(--fg2);margin-top:2px}
+  .hist-row{display:flex;align-items:center;gap:10px;margin-bottom:6px;font-size:12.5px}
+  .hist-row .lb{flex:0 0 62px;text-align:right;color:var(--fg2);font-family:var(--mono);font-size:11.5px}
+  .hist-row .bx{flex:1;height:16px;background:var(--bg2);border-radius:3px;overflow:hidden}
+  .hist-row .bx i{display:block;height:100%;background:var(--accent);opacity:.75}
+  .hist-row .nm{flex:0 0 42px;font-family:var(--mono);font-size:11.5px;color:var(--fg2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>MiniSearch</h1>
+      <span class="sub">中文全文检索 · 倒排索引 / BM25F / 位置索引</span>
+    </div>
+    <nav class="nav">
+      <a href="#" data-view="search" class="on">检索</a>
+      <a href="#" data-view="catalog">能搜什么</a>
+      <a href="#" data-view="eval">评测</a>
+      <a href="#" data-view="index">索引结构</a>
+    </nav>
+  </header>
+
+  <div id="view-catalog" style="display:none">
+    <h2 style="margin-top:0">语料库里有什么</h2>
+    <div class="hint">720 篇文档、8 个领域。展开任一领域可看关键词与全部文档标题，点词即可检索。</div>
+    <div id="catout"><div class="loading">加载中…</div></div>
+  </div>
+
+  <div id="view-search">
+    <form class="searchbar" id="form">
+      <input id="q" placeholder="输入关键词，可用 &quot;双引号&quot; 做短语精确查询" autocomplete="off" autofocus>
+      <button type="submit">搜索</button>
+    </form>
+    <div class="toolbar">
+      <span>打分：</span>
+      <span class="chip on" data-mode="bm25f">BM25F</span>
+      <span class="chip" data-mode="bm25">BM25</span>
+      <span class="chip" data-mode="tfidf">TF-IDF</span>
+      <span class="chip" data-mode="hybrid">混合</span>
+      <span class="chip" data-mode="rrf">RRF</span>
+      <span class="spacer"></span>
+      <span id="cats"></span>
+    </div>
+    <div id="out"></div>
+  </div>
+
+  <div id="view-eval" style="display:none">
+    <h2>离线评测</h2>
+    <div class="hint">45 条人工标注 query，标注基于文档主题而非关键词匹配。</div>
+    <div id="evalout"><div class="loading">加载中…</div></div>
+  </div>
+
+  <div id="view-index" style="display:none">
+    <h2>倒排索引结构</h2>
+    <div class="hint">输入一个词项，查看它在索引里的 postings 列表（含 tf 与位置）。</div>
+    <form class="searchbar" id="termform" style="margin-top:14px">
+      <input id="term" placeholder="例如：倒排索引 / BM25 / 碳中和" autocomplete="off">
+      <button type="submit">查看</button>
+    </form>
+    <div id="idxout"></div>
+  </div>
+</div>
+
+<script src="engine.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+let MODE = 'bm25f', CAT = null;
+
+/* 文本转义（用于元素内容） */
+const esc = s => (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+/* 属性转义：必须同时转义引号，否则 "位置索引" 会截断 data-q="..." */
+const escAttr = s => (s||'').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* 静态版：无后端。所有数据来自预导出的 index.json，
+   检索在浏览器内由 MiniSearch（engine.js）完成。 */
+const S = window.MiniSearch;
+let DATA_READY = false;
+
+function api(path){
+  // 兼容原有调用点，内部转到浏览器引擎
+  const u = new URL(path, 'http://x');
+  const p = u.pathname, qs = u.searchParams;
+  if(p === '/api/stats'){
+    const st = S.stats();
+    return Promise.resolve({...st, categories: st.categories});
+  }
+  if(p === '/api/search'){
+    return Promise.resolve(S.search(qs.get('q')||'', {
+      topk: +(qs.get('k')||10),
+      mode: qs.get('mode')||'bm25f',
+      category: qs.get('cat')||null,
+      alpha: +(qs.get('alpha')||0.6),
+    }));
+  }
+  if(p === '/api/catalog'){ return Promise.resolve(S.catalog()); }
+  if(p === '/api/ablation'){ return Promise.resolve(S.ablation()); }
+  if(p === '/api/eval'){ return Promise.resolve(S.evalAgg()); }
+  if(p.startsWith('/api/term/')){ return Promise.resolve(S.term(decodeURIComponent(p.slice(10)))); }
+  if(p.startsWith('/api/doc/')){ return Promise.resolve(S.doc(+p.slice(9))); }
+  if(p === '/api/suggest'){
+    const t = qs.get('q')||'';
+    return Promise.resolve({suggestions: S.suggest(t)});
+  }
+  return Promise.reject(new Error('unknown endpoint: '+p));
+}
+
+/* ---------------- 模式切换 ---------------- */
+$$('.chip[data-mode]').forEach(el => el.onclick = () => {
+  MODE = el.dataset.mode;
+  $$('.chip[data-mode]').forEach(x => x.classList.toggle('on', x === el));
+  run();
+});
+
+/* ---------------- 检索 ---------------- */
+let seq = 0;
+async function run(){
+  if(!DATA_READY){ $('#out').innerHTML = '<div class="loading">索引还在加载…</div>'; return; }
+  const q = $('#q').value.trim();
+  if(!q){ $('#out').innerHTML = welcome(); return; }
+  const my = ++seq;
+  $('#out').innerHTML = '<div class="loading">检索中…</div>';
+  const params = new URLSearchParams({q, k:10, mode:MODE});
+  if(CAT) params.set('cat', CAT);
+  let r;
+  try{ r = await api('/api/search?' + params); }
+  catch(e){ if(my===seq) $('#out').innerHTML = `<div class="err">请求失败：${esc(e.message)}</div>`; return; }
+  if(my !== seq) return;
+  render(r);
+}
+
+function welcome(){
+  const groups = [
+    ['计算机', ['倒排索引','BM25','位置索引','短语查询','拼写纠错','查询扩展','召回率']],
+    ['医疗健康', ['高血压','糖尿病','疫苗','肿瘤 免疫治疗','影像诊断','基因检测']],
+    ['经济金融', ['利率','通货膨胀','房地产','供应链','股市 估值','货币政策']],
+    ['人工智能', ['深度学习','Transformer','大模型 微调','强化学习','知识蒸馏','多模态']],
+    ['体育', ['足球','篮球','马拉松','奥运会','三分球','青训']],
+    ['教育', ['高考','考研','在线教育','翻转课堂','双减','教学法']],
+    ['环境能源', ['碳中和','光伏 储能','新能源汽车','风电 电网','碳交易','氢能']],
+    ['生活消费', ['咖啡','茶叶','直播带货','预制菜','露营','宠物']],
+  ];
+  const tips = ['"位置索引"','高血压 血糖','碳中和 光伏 储能','大模型 推理延迟'];
+  return `<div class="empty" style="text-align:left;padding:34px 6px">
+    <div style="text-align:center;margin-bottom:26px">
+      <div class="big" style="font-size:34px;opacity:.35">⌕</div>
+      <p style="margin:6px 0 0;color:var(--fg2);font-size:13.5px">
+        720 篇中文语料 · 8 个领域 · 每个词都能点</p>
+    </div>
+    ${groups.map(([cat, words]) => `
+      <div style="margin-bottom:13px;display:flex;gap:10px;align-items:baseline">
+        <span style="flex:0 0 74px;font-size:12px;color:var(--fg2);text-align:right">${cat}</span>
+        <span style="flex:1">${words.map(w=>`<span class="term go" data-q="${escAttr(w)}">${w}</span>`).join(' ')}</span>
+      </div>`).join('')}
+    <div style="margin-top:22px;padding-top:16px;border-top:1px solid var(--line)">
+      <div style="font-size:12px;color:var(--fg2);margin-bottom:8px">高级写法</div>
+      <div style="display:flex;gap:10px;align-items:baseline;margin-bottom:7px">
+        <span style="flex:0 0 74px;font-size:12px;color:var(--fg2);text-align:right">短语</span>
+        <span style="flex:1">${tips.map(w=>`<span class="term go" data-q="${escAttr(w)}">${w}</span>`).join(' ')}</span>
+      </div>
+      <div style="display:flex;gap:10px;align-items:baseline">
+        <span style="flex:0 0 74px"></span>
+        <span style="flex:1;font-size:12px;color:var(--fg2);line-height:1.7">
+          双引号 = 位置索引精确匹配，只返回词序相邻的文档<br>
+          空格分隔 = 多词 AND 召回，命中词越多排序越前</span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function render(r){
+  const p = r.plan || {};
+  let html = '';
+
+  if(r.total === 0){
+    html += `<div class="empty"><div class="big">∅</div>
+      <p>没有找到与 <b>${esc(r.query)}</b> 相关的结果</p>`;
+    if((p.suggestions||[]).length){
+      html += `<p class="hint">你是不是想搜：${p.suggestions.map(s=>
+        `<a href="#" class="go" data-q="${escAttr(s)}">${esc(s)}</a>`).join(' · ')}</p>`;
+    }
+    html += `</div>`;
+    $('#out').innerHTML = html;
+    return;
+  }
+
+  html += `<div class="meta">
+    <span>找到 <b>${r.total}</b> 条结果</span>
+    <span>耗时 <b>${r.took_ms}</b> ms</span>
+    <span>打分 <b>${esc(r.mode)}</b></span>
+    ${r.category ? `<span>类目 <b>${esc(r.category)}</b></span>` : ''}
+    <span>检索词 <b>${(p.terms||[]).length}</b></span>
+  </div>`;
+
+  // 查询理解面板
+  const terms = (p.terms||[]);
+  if(terms.length || (p.phrases||[]).length){
+    html += `<div class="panel"><h4>查询理解</h4>`;
+    if((p.phrases||[]).length){
+      html += `<div style="margin-bottom:8px">短语（位置索引精确匹配）：
+        ${p.phrases.map(x=>`<span class="term">"${esc(x)}"</span>`).join(' ')}</div>`;
+    }
+    html += `<div>检索词与权重：</div><div class="terms">` +
+      terms.map(t=>`<span class="term">${esc(t.term)} <span class="w">×${t.weight}</span></span>`).join('') +
+      `</div>`;
+    if((p.suggestions||[]).length){
+      html += `<div style="margin-top:8px;color:var(--fg2)">拼写纠正候选：
+        ${p.suggestions.map(x=>`<span class="term">${esc(x)}</span>`).join(' ')}</div>`;
+    }
+    html += `</div>`;
+  }
+
+  // 结果
+  html += r.hits.map((h,i) => `
+    <div class="hit">
+      <h3><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a></h3>
+      <div class="url">${esc(h.url)}</div>
+      <p class="snippet">${h.snippet || esc(h.category)}</p>
+      <div class="tags">
+        <span class="tag score">#${i+1} · ${h.score}</span>
+        <span class="tag">${esc(h.category)}</span>
+        <span class="tag">${esc(h.source)}</span>
+        <span class="tag">${esc(h.date)}</span>
+        ${h.title_hit ? '<span class="tag titlehit">标题命中</span>' : ''}
+        ${(h.matched_terms||[]).slice(0,4).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}
+      </div>
+    </div>`).join('');
+
+  if((r.related||[]).length){
+    html += `<div class="panel"><h4>相关搜索</h4><div class="terms">` +
+      r.related.map(t=>`<span class="term go" data-q="${escAttr(t)}">${esc(t)}</span>`).join('') +
+      `</div></div>`;
+  }
+  $('#out').innerHTML = html;
+}
+
+$('#form').onsubmit = e => { e.preventDefault(); run(); };
+
+/* 事件委托：所有 .go 元素点击即检索。
+   用 data-q 而不是内联 onclick —— 查询词里的双引号（如 "位置索引"）
+   会截断 onclick="..." 属性，导致点击完全失效。 */
+document.addEventListener('click', e => {
+  const el = e.target.closest('.go');
+  if(!el) return;
+  e.preventDefault();
+  const q = el.dataset.q;
+  if(!q) return;
+  $('#q').value = q;
+  run();
+});
+
+/* ---------------- 评测 ---------------- */
+let evalLoaded = false;
+async function loadEval(){
+  if(evalLoaded) return;
+  evalLoaded = true;
+  try{
+    const [ev, ab] = await Promise.all([api('/api/eval'), api('/api/ablation')]);
+    const a = ev.aggregate;
+    let h = `<div class="panel"><h4>核心指标（BM25F，${ev.n_queries} 条 query）</h4>
+      <table><tr><th>P@5</th><th>P@10</th><th>R@10</th><th>R@50</th><th>MRR</th><th>MAP</th><th>NDCG@10</th></tr>
+      <tr>${['P@5','P@10','R@10','R@50','MRR','MAP','NDCG@10']
+        .map(k=>`<td class="num">${a[k]}</td>`).join('')}</tr></table></div>`;
+
+    const rows = ab.rows;
+    const best = Math.max(...rows.map(r=>r['NDCG@10']));
+    h += `<h2>消融实验</h2><div class="hint">逐个关闭组件，观察指标变化。</div>
+      <table><tr><th>配置</th><th>NDCG@10</th><th>MAP</th><th>MRR</th><th>P@5</th></tr>` +
+      rows.map(r=>`<tr class="${r['NDCG@10']===best?'best':''}">
+        <td>${esc(r.config)}</td>
+        <td class="num">${r['NDCG@10']}</td><td class="num">${r.MAP}</td>
+        <td class="num">${r.MRR}</td><td class="num">${r['P@5']}</td></tr>`).join('') +
+      `</table>`;
+
+    const sw = ab.sweep;
+    const mx = Math.max(...sw.map(x=>x['NDCG@10']));
+    h += `<h2>融合权重扫描</h2><div class="hint">alpha = BM25 在混合分中的占比。</div>
+      <table><tr><th>alpha</th><th>NDCG@10</th><th>MAP</th><th>MRR</th></tr>` +
+      sw.map(x=>`<tr><td class="num">${x.alpha.toFixed(1)}</td>
+        <td class="num">${x['NDCG@10']}<div class="bar"><i style="width:${x['NDCG@10']/mx*100}%"></i></div></td>
+        <td class="num">${x.MAP}</td><td class="num">${x.MRR}</td></tr>`).join('') +
+      `</table>`;
+
+    h += `<h2>逐条 query 明细</h2>
+      <table><tr><th>query</th><th>相关数</th><th>P@5</th><th>R@10</th><th>NDCG@10</th></tr>` +
+      ev.per_query.map(r=>`<tr><td>${esc(r.query)}</td>
+        <td class="num">${r.n_rel}</td><td class="num">${r['p@5'].toFixed(3)}</td>
+        <td class="num">${r['r@10'].toFixed(3)}</td>
+        <td class="num">${r['ndcg@10'].toFixed(3)}</td></tr>`).join('') +
+      `</table>`;
+    $('#evalout').innerHTML = h;
+  }catch(e){
+    $('#evalout').innerHTML = `<div class="err">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+/* ---------------- 索引查看 ---------------- */
+$('#termform').onsubmit = async e => {
+  e.preventDefault();
+  const t = $('#term').value.trim();
+  if(!t) return;
+  $('#idxout').innerHTML = '<div class="loading">查询中…</div>';
+  try{
+    const r = await api('/api/term/' + encodeURIComponent(t));
+    if(!r.postings.length){
+      $('#idxout').innerHTML = `<div class="empty">词项 <b>${esc(t)}</b> 不在词典中（df=0）</div>`;
+      return;
+    }
+    let h = `<div class="panel"><h4>词项统计</h4><dl class="kv">
+      <dt>term</dt><dd>${esc(r.term)}</dd>
+      <dt>df（文档频率）</dt><dd>${r.df}</dd>
+      <dt>idf</dt><dd>${r.idf}</dd>
+      <dt>postings</dt><dd>${r.postings.length}${r.truncated?' (已截断)':''}</dd>
+      </dl></div>
+      <table><tr><th>doc_id</th><th>tf(标题)</th><th>tf(正文)</th><th>位置</th><th>文档标题</th></tr>` +
+      r.postings.map(p=>`<tr><td class="num">${p.doc_id}</td>
+        <td class="num">${p.tf_title}</td><td class="num">${p.tf_body}</td>
+        <td style="font-family:var(--mono);font-size:11.5px;color:var(--fg2)">[${p.positions.join(', ')}${p.n_positions>12?', …':''}]</td>
+        <td>${esc(p.title)}</td></tr>`).join('') + `</table>`;
+    $('#idxout').innerHTML = h;
+  }catch(e){
+    $('#idxout').innerHTML = `<div class="err">失败：${esc(e.message)}</div>`;
+  }
+};
+
+/* ---------------- 视图切换 ---------------- */
+$$('.nav a').forEach(a => a.onclick = e => {
+  e.preventDefault();
+  $$('.nav a').forEach(x => x.classList.toggle('on', x === a));
+  const v = a.dataset.view;
+  ['search','catalog','eval','index'].forEach(k => {
+    $('#view-' + k).style.display = (k === v) ? '' : 'none';
+  });
+  if(v === 'eval') loadEval();
+  if(v === 'catalog') loadCatalog();
+  if(v === 'search' && !$('#out').innerHTML) $('#out').innerHTML = welcome();
+});
+
+/* ---------------- 语料库（能搜什么） ---------------- */
+let catalogLoaded = false;
+async function loadCatalog(){
+  if(catalogLoaded) return;
+  catalogLoaded = true;
+  try{
+    const d = await api('/api/catalog');
+    renderCatalog(d);
+  }catch(e){
+    catalogLoaded = false;
+    $('#catout').innerHTML = `<div class="err">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+function renderCatalog(d){
+  let h = `<div class="stat-grid">
+    <div class="stat-box"><div class="v">${d.total_docs}</div><div class="l">文档总数</div></div>
+    <div class="stat-box"><div class="v">${d.categories.length}</div><div class="l">领域</div></div>
+    <div class="stat-box"><div class="v">${d.total_terms}</div><div class="l">词项（词典大小）</div></div>
+    <div class="stat-box"><div class="v">${d.total_postings.toLocaleString()}</div><div class="l">postings 总数</div></div>
+  </div>`;
+
+  // 词项 df 分布：说明长尾特性
+  if((d.df_histogram||[]).length){
+    const mx = Math.max(...d.df_histogram.map(x=>x.count));
+    h += `<div class="panel"><h4>词项 df 分布</h4>
+      <div class="hint" style="margin:0 0 10px">
+        df = 包含该词的文档数。注意这里呈<b>双峰</b>而非长尾：
+        右峰（200+）是 99 个句式模板词，均匀覆盖全部 8 个领域；
+        左峰（&lt;100）是 303 个领域内容词，只集中在单一领域。
+        中间地带几乎空白 —— 这是合成语料的结构性特征，真实语料会平滑得多。</div>` +
+      d.df_histogram.map(x=>`<div class="hist-row">
+        <span class="lb">${x.range}</span>
+        <span class="bx"><i style="width:${(x.count/mx*100).toFixed(1)}%"></i></span>
+        <span class="nm">${x.count}</span></div>`).join('') + `</div>`;
+  }
+
+  // 全库高频词
+  if((d.top_terms||[]).length){
+    h += `<div class="panel"><h4>全库高频词项（Top 40）</h4>
+      <div class="kw-list">` +
+      d.top_terms.slice(0,40).map(t=>
+        `<span class="kw go" data-q="${escAttr(t.term)}">${esc(t.term)}<span class="n">${t.df}</span></span>`
+      ).join('') + `</div></div>`;
+  }
+
+  // 各领域
+  h += `<h2>按领域浏览</h2>`;
+  h += d.categories.map((c,ci) => `
+    <div class="cat-card" data-ci="${ci}">
+      <div class="cat-head">
+        <h3>${esc(c.name)}</h3>
+        <span class="cnt">${c.count} 篇</span>
+        <span class="arrow">▶</span>
+      </div>
+      <div class="cat-body">
+        <div style="font-size:12px;color:var(--fg2);margin-bottom:8px">
+          领域关键词（括号内为出现该词的标题数，点击即搜）</div>
+        <div class="kw-list">
+          ${c.keywords.map(k=>`<span class="kw go" data-q="${escAttr(k.term)}">${esc(k.term)}<span class="n">${k.df}</span></span>`).join('')}
+        </div>
+        <div style="font-size:12px;color:var(--fg2);margin-bottom:8px">
+          全部文档（${c.count} 篇，点击标题查看详情）</div>
+        <div class="doc-list">
+          ${c.docs.map(dd=>`<div class="doc-row" data-doc="${dd.doc_id}">
+            <span class="id">#${dd.doc_id}</span>
+            <span class="t">${esc(dd.title)}</span>
+            <span class="m">${esc(dd.date)}</span>
+          </div>`).join('')}
+        </div>
+      </div>
+    </div>`).join('');
+
+  $('#catout').innerHTML = h;
+
+  // 折叠展开
+  $$('.cat-head').forEach(el => el.onclick = () => {
+    el.parentElement.classList.toggle('open');
+  });
+  // 文档行点击 -> 用标题去搜
+  $$('.doc-row').forEach(el => el.onclick = () => {
+    const id = el.dataset.doc;
+    api('/api/doc/' + id).then(dd => {
+      $$('.nav a').forEach(x => x.classList.toggle('on', x.dataset.view === 'search'));
+      ['search','catalog','eval','index'].forEach(k => {
+        $('#view-' + k).style.display = (k === 'search') ? '' : 'none';
+      });
+      $('#q').value = dd.title;
+      run();
+    }).catch(()=>{});
+  });
+}
+
+/* ---------------- 启动：加载索引数据 ---------------- */
+$('#out').innerHTML = '<div class="loading">正在加载索引（1.0 MB）…</div>';
+
+Promise.all([
+  fetch('data/index.json').then(r => { if(!r.ok) throw new Error('index.json '+r.status); return r.json(); }),
+  fetch('data/eval.json').then(r => r.ok ? r.json() : null).catch(() => null),
+]).then(([idx, ev]) => {
+  S.load(idx);
+  if(ev) S.setEval(ev);
+  DATA_READY = true;
+  const st = S.stats();
+  $('#cats').innerHTML = st.categories.map(c =>
+    `<span class="chip" data-cat="${escAttr(c.name)}">${esc(c.name)} ${c.count}</span>`).join(' ');
+  $$('#cats .chip').forEach(el => el.onclick = () => {
+    const v = el.dataset.cat;
+    CAT = (CAT === v) ? null : v;
+    $$('#cats .chip').forEach(x => x.classList.toggle('on', x.dataset.cat === CAT));
+    run();
+  });
+  $('#out').innerHTML = welcome();
+  // 预热：首次查询会建 doc_norm 缓存
+  S.search('预热', {topk:1});
+}).catch(e => {
+  $('#out').innerHTML = `<div class="err">索引加载失败：${esc(e.message)}<br>
+    <span style="color:var(--fg2);font-size:12px">
+    若直接双击打开 html，浏览器会因 file:// 跨域策略拒绝读取 data/*.json。
+    请用本地服务器访问，例如：python -m http.server 8080</span></div>`;
+});
+</script>
+</body>
+</html>

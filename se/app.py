@@ -1,0 +1,342 @@
+# -*- coding: utf-8 -*-
+"""服务层：Flask API + 静态前端。
+
+启动：python -m se.app  （默认 http://127.0.0.1:8000）
+首次启动会自动建索引并落盘到 data/index.pkl，之后直接加载。
+"""
+import json
+import os
+import time
+from collections import Counter
+
+from flask import Flask, jsonify, request, send_from_directory
+
+from . import eval as E
+from . import search as S
+from . import text as T
+from .corpus import build as build_corpus, load_jsonl, save_jsonl
+from .index import Doc, InvertedIndex
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+DATA = os.path.join(ROOT, "data")
+WEB = os.path.join(ROOT, "web")
+CORPUS = os.path.join(DATA, "corpus.jsonl")
+IDX_PKL = os.path.join(DATA, "index.pkl")
+
+app = Flask(__name__, static_folder=None)
+
+INDEX = None
+STATS = {}
+TESTSET = None
+START_TS = time.time()
+
+
+def ensure_index():
+    global INDEX, STATS
+    if INDEX is not None:
+        return INDEX
+    os.makedirs(DATA, exist_ok=True)
+    if not os.path.exists(CORPUS):
+        save_jsonl(build_corpus(), CORPUS)
+    if os.path.exists(IDX_PKL) and os.path.getmtime(IDX_PKL) > os.path.getmtime(CORPUS):
+        INDEX = InvertedIndex.load(IDX_PKL)
+    else:
+        t0 = time.time()
+        INDEX = InvertedIndex()
+        for d in load_jsonl(CORPUS):
+            INDEX.add(Doc(**d))
+        INDEX.finalize()
+        INDEX.save(IDX_PKL)
+        STATS["build_seconds"] = round(time.time() - t0, 3)
+    STATS.update(INDEX.stats())
+    STATS["index_size_kb"] = round(os.path.getsize(IDX_PKL) / 1024, 1) if os.path.exists(IDX_PKL) else 0
+    STATS["corpus_size_kb"] = round(os.path.getsize(CORPUS) / 1024, 1)
+    return INDEX
+
+
+def get_testset():
+    global TESTSET
+    if TESTSET is None:
+        TESTSET = E.build_testset(ensure_index())
+    return TESTSET
+
+
+# ---------------------------------------------------------------- API
+@app.get("/api/stats")
+def api_stats():
+    idx = ensure_index()
+    cats = Counter(d.category for d in idx.docs.values())
+    return jsonify({
+        **STATS,
+        "categories": [{"name": k, "count": v} for k, v in cats.most_common()],
+        "uptime_s": round(time.time() - START_TS, 1),
+    })
+
+
+@app.get("/api/search")
+def api_search():
+    idx = ensure_index()
+    q = (request.args.get("q") or "").strip()
+    topk = min(50, max(1, int(request.args.get("k", 10))))
+    mode = request.args.get("mode", "bm25f")
+    if mode not in ("bm25", "bm25f", "tfidf", "hybrid", "rrf"):
+        mode = "bm25f"
+    cat = request.args.get("cat") or None
+    alpha = float(request.args.get("alpha", 0.6))
+
+    t0 = time.perf_counter()
+    res = S.search(idx, q, topk=topk, mode=mode, category=cat, alpha=alpha)
+    took = (time.perf_counter() - t0) * 1000
+
+    res["took_ms"] = round(took, 2)
+    res["mode"] = mode
+    res["category"] = cat
+    res["query"] = q
+
+    # 相关搜索推荐：用结果文档的高频词反推
+    if res["hits"]:
+        cnt = Counter()
+        for h in res["hits"][:5]:
+            for t in T.tokenize_for_query(h["title"]):
+                cnt[t] += 1
+        res["related"] = [w for w, _ in cnt.most_common(6)]
+    else:
+        res["related"] = []
+    return jsonify(res)
+
+
+@app.get("/api/doc/<int:doc_id>")
+def api_doc(doc_id):
+    idx = ensure_index()
+    d = idx.docs.get(doc_id)
+    if not d:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({
+        **d.to_dict(),
+        "len_title": idx.len_title.get(doc_id),
+        "len_body": idx.len_body.get(doc_id),
+    })
+
+
+@app.get("/api/term/<path:term>")
+def api_term(term):
+    """倒排表查看器：直接暴露索引结构，答辩现场演示用。"""
+    idx = ensure_index()
+    plist = idx.postings.get(term.lower(), [])
+    return jsonify({
+        "term": term,
+        "df": len(plist),
+        "idf": round(idx.idf(term.lower()), 4),
+        "postings": [
+            {"doc_id": p.doc_id, "tf_title": p.tf_title, "tf_body": p.tf_body,
+             "positions": p.positions[:12], "n_positions": len(p.positions),
+             "title": idx.docs[p.doc_id].title}
+            for p in plist[:50]
+        ],
+        "truncated": len(plist) > 50,
+    })
+
+
+@app.get("/api/eval")
+def api_eval():
+    idx = ensure_index()
+    ts = get_testset()
+    mode = request.args.get("mode", "bm25f")
+    agg, rows = E.evaluate(idx, ts, mode=mode)
+    return jsonify({"aggregate": agg, "per_query": rows, "n_queries": len(ts)})
+
+
+@app.get("/api/ablation")
+def api_ablation():
+    idx = ensure_index()
+    return jsonify({"rows": E.ablation(idx, get_testset()),
+                    "sweep": E.alpha_sweep(idx, get_testset())})
+
+
+@app.get("/api/suggest")
+def api_suggest():
+    idx = ensure_index()
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"suggestions": []})
+    toks = T.tokenize_for_query(q)
+    out = []
+    for t in toks:
+        if idx.df(t) == 0 and len(t) >= 2:
+            out.extend(T.suggest(t, idx.vocab, max_dist=1, limit=3))
+    return jsonify({"suggestions": list(dict.fromkeys(out))[:6]})
+
+
+@app.get("/api/catalog")
+def api_catalog():
+    """语料库总览：类目、每个类目的高频词项、全部文档清单。
+
+    前端"能搜什么"页面的数据源。词项按 df（出现在多少篇标题里）排序，
+    只取标题词 —— 标题最能代表文档主题，正文词噪声大。
+    """
+    idx = ensure_index()
+    # 语料是用句式模板合成的，模板骨架词（"本文""给出""视角""入门"）
+    # 会污染关键词统计。它们不是领域内容词，展示时必须剔除，
+    # 否则"计算机领域关键词"会退化成"分析 方法 实践 指南"这种废话。
+    TEMPLATE_WORDS = set("""
+    本文 本报告 我们 给出 讨论 方向 实验 近期 对比 关注 重点 影响 分析 常见
+    实践 方法 基于 视角 重要 入门 指南 未来 问题 关系 变化 趋势 结论 设置
+    可复现 显著 改善 表明 结果 提出 方案 研究 梳理 覆盖 环节 落地 成本
+    三种 典型 做法 其中 稳定性 更好 量化 调参 建议 围绕 展开 回顾
+    基本原理 适用 边界 一起 明显 一组 对照 说明 实际 改进 针对 出发 结合
+    一套 分阶段 相关 话题 热度 上升 两条 技术 路线 差异 误解 等同于
+    评估 匹配 否则 虚高 人工 标注 规则 生成 判定 只是 提及 真正 主题
+    包含 避免 高频 占满 窗口 其他 查询 出现 种类 而非 总 次数 上述
+    如下 以下 例如 比如 等等 可能 需要 应该 可以 进行 通过 由于
+    """.split())
+
+    def is_content(t):
+        """是否为可展示的内容词：非模板词、非单字碎片。"""
+        if t in TEMPLATE_WORDS:
+            return False
+        if len(t) < 2:
+            return False
+        return True
+
+    def is_clean_token(t):
+        """更严格的过滤：用于"词表全貌"展示。
+
+        cut_for_search 会把"受青训影响"切成"受青训"，这种跨词边界碎片
+        在真实系统里也会出现（细粒度分词的代价），展示时必须过滤：
+        - 必须 >=2 字
+        - 非模板词
+        - 首字不能是常见虚词/介词残留
+        """
+        if not is_content(t):
+            return False
+        if t[0] in "受被把给让对向从到于以为的了着过和与及或而但":
+            return False
+        return True
+
+    cats = {}
+    for d in idx.docs.values():
+        cats.setdefault(d.category, []).append(d)
+
+    # ---- 判据一：模板词 vs 内容词 ----
+    # 语料由句式模板合成，模板骨架词（"本文""给出""报告"）在 8 个领域里
+    # 出现频率几乎相同；真正的领域内容词（"光伏""高血压"）只集中在少数领域。
+    # 因此用"词在多少个领域出现过"作为判据：出现在 >=7 个领域的视为模板词。
+    # 这比手工维护停用词表更可靠，也更有理论依据。
+    term_cat = {}
+    for cat, docs in cats.items():
+        for d in docs:
+            for t in set(idx.title_terms.get(d.doc_id, ())) | set(
+                    T.tokenize_for_index(d.body)):
+                term_cat.setdefault(t, set()).add(cat)
+
+    n_cats = len(cats)
+    def is_template(t):
+        return len(term_cat.get(t, ())) >= max(6, n_cats - 1)
+
+    # ---- 判据二：细粒度分词碎片 ----
+    # cut_for_search 会切出"受青训""率有"这类跨词边界碎片。
+    # 判据：粗粒度 cut() 切不出这个词，就说明它不是独立成词的词，
+    # 只是细粒度分词为了召回而产出的片段，展示时应过滤。
+    coarse_vocab = set()
+    for d in idx.docs.values():
+        coarse_vocab.update(T.tokenize_for_query(d.title))
+        coarse_vocab.update(T.tokenize_for_query(d.body))
+
+    def is_real_word(t):
+        return t in coarse_vocab and len(t) >= 2 and not is_template(t)
+
+    def drop_redundant(items):
+        """去掉被更长词项包含的短词项。
+
+        jieba 会把"数据库"同时切出"数据""据库"，把"房地产"切出"房地""地产"。
+        展示时只保留最长的那个 —— 判据是：短词是长词的子串，且长词的 df
+        不小于短词（说明长词同样常见，短词纯属切分冗余）。
+        """
+        terms = sorted(items, key=lambda x: -len(x["term"]))
+        keep = []
+        for it in terms:
+            redundant = any(
+                it["term"] in k["term"] and k["df"] >= it["df"] for k in keep)
+            if not redundant:
+                keep.append(it)
+        return sorted(keep, key=lambda x: -x["df"])
+
+    out = []
+    for cat, docs in sorted(cats.items(), key=lambda x: -len(x[1])):
+        # 统计该领域内每个词出现在多少篇文档的标题里
+        term_df = Counter()
+        for d in docs:
+            for t in idx.title_terms.get(d.doc_id, ()):
+                term_df[t] += 1
+        # 只要在该领域 >=15% 文档标题里出现的词，才算"领域关键词"
+        thresh = max(2, int(len(docs) * 0.15))
+        keywords = [
+            {"term": t, "df": c, "idf": round(idx.idf(t), 3)}
+            for t, c in term_df.most_common(80)
+            if c >= thresh and is_content(t)
+        ]
+        keywords = drop_redundant(keywords)
+        out.append({
+            "name": cat,
+            "count": len(docs),
+            "keywords": keywords[:18],
+            "docs": [
+                {"doc_id": d.doc_id, "title": d.title, "date": d.date,
+                 "source": d.source, "len_body": idx.len_body.get(d.doc_id, 0)}
+                for d in sorted(docs, key=lambda x: x.doc_id)
+            ],
+        })
+
+    # 全库词项规模（用于展示"词表有多大"）
+    vocab_by_df = sorted(
+        ((t, idx.df(t)) for t in idx.vocab), key=lambda x: -x[1])
+    return jsonify({
+        "total_docs": idx.n_docs,
+        "total_terms": len(idx.vocab),
+        "total_postings": sum(len(v) for v in idx.postings.values()),
+        "categories": out,
+        "top_terms": [
+            {"term": t, "df": c, "idf": round(idx.idf(t), 3)}
+            for t, c in vocab_by_df
+            if is_real_word(t)
+        ][:120],
+        # df 分布直方图：展示语料的长尾特性（少数词高频、大量词低频），
+        # 比列"最稀有词"更有信息量 —— 后者必然是分词碎片。
+        "df_histogram": _df_histogram(idx),
+    })
+
+
+def _df_histogram(idx):
+    """按 df 分桶统计词项数量，画长尾曲线用。"""
+    buckets = [(1, 1), (2, 4), (5, 9), (10, 24), (25, 49),
+               (50, 99), (100, 199), (200, 399), (400, 10 ** 9)]
+    counts = []
+    for lo, hi in buckets:
+        n = sum(1 for t in idx.vocab if lo <= idx.df(t) <= hi)
+        label = "%d" % lo if lo == hi else ("%d+" % lo if hi > 10 ** 8 else "%d-%d" % (lo, hi))
+        counts.append({"range": label, "count": n})
+    return counts
+
+
+# ---------------------------------------------------------------- 静态
+@app.get("/")
+def root():
+    return send_from_directory(WEB, "index.html")
+
+
+@app.get("/<path:path>")
+def static_files(path):
+    return send_from_directory(WEB, path)
+
+
+def main():
+    ensure_index()
+    get_testset()
+    print("docs=%d terms=%d postings=%d" %
+          (STATS["docs"], STATS["terms"], STATS["postings"]))
+    app.run(host="127.0.0.1", port=8000, debug=False)
+
+
+if __name__ == "__main__":
+    main()
