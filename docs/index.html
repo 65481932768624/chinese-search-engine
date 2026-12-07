@@ -174,7 +174,7 @@
 
   <div id="view-catalog" style="display:none">
     <h2 style="margin-top:0">语料库里有什么</h2>
-    <div class="hint">720 篇文档、8 个领域。展开任一领域可看关键词与全部文档标题，点词即可检索。</div>
+    <div class="hint">1080 篇文档、12 个领域。展开任一领域可看关键词与全部文档标题，点词即可检索。</div>
     <div id="catout"><div class="loading">加载中…</div></div>
   </div>
 
@@ -367,7 +367,7 @@ function welcome(){
     <div style="text-align:center;margin-bottom:26px">
       <div class="big" style="font-size:34px;opacity:.35">⌕</div>
       <p style="margin:6px 0 0;color:var(--fg2);font-size:13.5px">
-        720 篇中文语料 · 8 个领域 · 每个词都能点</p>
+        1080 篇中文语料 · 12 个领域 · 每个词都能点</p>
     </div>
     ${groups.map(([cat, words]) => `
       <div style="margin-bottom:13px;display:flex;gap:10px;align-items:baseline">
@@ -488,7 +488,7 @@ async function loadEval(){
     // 数据集概况 + 标注方法说明
     h += `<div class="panel"><h4>测试集怎么来的</h4>
       <div class="hint" style="margin:0">
-        45 条 query，覆盖 8 个领域。相关性<b>不是人工标注</b>，而是按「查询覆盖度」规则生成：<br>
+        45 条 query，覆盖 12 个领域。相关性<b>不是人工标注</b>，而是按「查询覆盖度」规则生成：<br>
         文档命中了查询核心词的比例越高、越常出现在标题里，相关性越高。<br><br>
         <b>规则迭代了三次</b>，这本身是本次实验最有价值的部分：<br>
         ① v1「标题命中 + 正文命中 2 个主题词」→ 门槛过高，45 条 query 丢掉 11 条；<br>
@@ -719,10 +719,9 @@ function renderCatalog(d){
     const mx = Math.max(...d.df_histogram.map(x=>x.count));
     h += `<div class="panel"><h4>词项 df 分布</h4>
       <div class="hint" style="margin:0 0 10px">
-        df = 包含该词的文档数。注意这里呈<b>双峰</b>而非长尾：
-        右峰（200+）是 99 个句式模板词，均匀覆盖全部 8 个领域；
-        左峰（&lt;100）是 303 个领域内容词，只集中在单一领域。
-        中间地带几乎空白 —— 这是合成语料的结构性特征，真实语料会平滑得多。</div>` +
+        df = 包含该词的文档数。语料扩充到 <b>12 个领域 1080 篇</b>后，分布形状明显改善：
+        模板词仍在 200+（跨领域通用），领域术语集中在 10-99，低频专名在个位数。
+        早期只有 8 个领域时，中间地带几乎空白、分布很不健康 —— 领域数直接决定了 df 分布的形状。</div>` +
       d.df_histogram.map(x=>`<div class="hist-row">
         <span class="lb">${x.range}</span>
         <span class="bx"><i style="width:${(x.count/mx*100).toFixed(1)}%"></i></span>
