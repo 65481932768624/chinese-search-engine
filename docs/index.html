@@ -124,6 +124,27 @@
   .doc-row .m{flex:0 0 auto;color:var(--fg2);font-size:11.5px;font-family:var(--mono)}
   .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
     gap:10px;margin-bottom:18px}
+
+  .rel-box{margin-top:16px}
+  .rel-chips{display:flex;gap:8px;flex-wrap:wrap}
+  .rel-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:16px;
+    background:var(--bg2);border:1px solid var(--line);color:var(--fg);text-decoration:none;font-size:13px}
+  .rel-chip:hover{border-color:var(--accent);color:var(--accent)}
+  .rel-chip i{font-style:normal;font-size:11px;color:var(--fg2);font-family:var(--mono)}
+  .matrix-wrap{overflow-x:auto;margin:8px 0}
+  .matrix{border-collapse:collapse;font-family:var(--mono);font-size:12.5px}
+  .matrix th,.matrix td{border:1px solid var(--line);padding:4px 8px;text-align:center;min-width:30px}
+  .matrix th{background:var(--bg2);color:var(--fg2);font-weight:500}
+  .matrix td.end{background:var(--accent);color:#fff;font-weight:600}
+  .matrix th.corner{background:var(--bg);color:var(--fg2)}
+  .op.match{border-color:var(--accent);color:var(--accent)}
+  .ops{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .op{font-size:12px;padding:3px 9px;border-radius:5px;background:var(--bg2);border:1px solid var(--line)}
+  .op.replace{border-color:#e0a030;color:#b8791a}
+  .op.delete{border-color:#d05050;color:#b03030}
+  .op.insert{border-color:#4090d0;color:#2070b0}
+  .tag.ok{background:var(--accent);color:#fff;border-color:var(--accent)}
+
   .stat-box{border:1px solid var(--line);border-radius:8px;padding:11px 13px;background:var(--bg2)}
   .stat-box .v{font-size:20px;font-weight:600;font-family:var(--mono);color:var(--accent)}
   .stat-box .l{font-size:11.5px;color:var(--fg2);margin-top:2px}
@@ -147,6 +168,7 @@
       <a href="#" data-view="eval">评测</a>
       <a href="#" data-view="index">索引结构</a>
       <a href="#" data-view="semantic">语义空间</a>
+      <a href="#" data-view="correct">拼写纠错</a>
     </nav>
   </header>
 
@@ -194,6 +216,19 @@
       <button type="submit">查看</button>
     </form>
     <div id="idxout"></div>
+  </div>
+
+  <div id="view-correct" style="display:none">
+    <h2>拼写纠错</h2>
+    <div class="hint">
+      输入带错别字的查询，看编辑距离怎么搜出候选词。
+      DP 矩阵里每个格子是「前缀 a 与前缀 b 的编辑距离」，右下角就是最终距离。
+    </div>
+    <form class="searchbar" id="corform" style="margin-top:14px">
+      <input id="corq" placeholder="例如：倒排素引 / 高血亚 / 足球塞" autocomplete="off">
+      <button type="submit">分析</button>
+    </form>
+    <div id="corout"></div>
   </div>
 
   <div id="view-semantic" style="display:none">
@@ -248,6 +283,13 @@ function api(path){
   }
   if(p === '/api/catalog'){ return Promise.resolve(S.catalog()); }
   if(p === '/api/ablation'){ return Promise.resolve(S.ablation()); }
+  if(p === '/api/related'){
+    const t = qs.get('q')||'';
+    return Promise.resolve({query: t, items: S.related(t, 8), stats: S.relatedStats()});
+  }
+  if(p === '/api/correct'){
+    return Promise.resolve(S.correct(qs.get('q')||''));
+  }
   if(p === '/api/concepts'){
     const t = qs.get('t')||'';
     return Promise.resolve({term: t, items: S.concepts(t, 12), stats: S.lsaStats()});
@@ -285,6 +327,28 @@ async function run(){
   catch(e){ if(my===seq) $('#out').innerHTML = `<div class="err">请求失败：${esc(e.message)}</div>`; return; }
   if(my !== seq) return;
   render(r);
+  loadRelated(q, my);
+}
+
+/* 相关搜索：结果下方显示共现推荐词，点击直接再搜 */
+async function loadRelated(q, my){
+  try{
+    const rel = await api('/api/related?q=' + encodeURIComponent(q));
+    if(my !== seq || !rel.items || !rel.items.length) return;
+    const box = document.createElement('div');
+    box.className = 'panel rel-box';
+    box.innerHTML = `<h4>相关搜索</h4>
+      <div class="hint" style="margin:0 0 10px">基于语料中的词项共现挖掘，点一下直接检索</div>
+      <div class="rel-chips">` +
+      rel.items.map(x=>`<a href="#" class="rel-chip" data-q="${esc(x.term)}">${esc(x.term)}<i>${x.score.toFixed(2)}</i></a>`).join('') +
+      `</div>`;
+    $('#out').appendChild(box);
+    box.querySelectorAll('.rel-chip').forEach(el => el.onclick = ev => {
+      ev.preventDefault();
+      $('#q').value = el.dataset.q;
+      run();
+    });
+  }catch(e){ /* 推荐失败不影响主结果 */ }
 }
 
 function welcome(){
@@ -487,6 +551,60 @@ async function loadEval(){
 }
 
 
+
+/* ---------------- 拼写纠错 ---------------- */
+$('#corform').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('#corq').value.trim();
+  if(!q) return;
+  $('#corout').innerHTML = '<div class="loading">分析中…</div>';
+  try{
+    const r = await api('/api/correct?q=' + encodeURIComponent(q));
+    if(!r.tokens.length){
+      $('#corout').innerHTML = '<div class="hint">没有切出有效词项。</div>';
+      return;
+    }
+    let h = '';
+    for(const t of r.tokens){
+      h += `<div class="panel"><h4>「${esc(t.query)}」${t.in_vocab ? ' <span class="tag ok">已在词表</span>' : ' <span class="tag">不在词表</span>'}</h4>`;
+      h += `<div class="hint" style="margin:0 0 10px">词表 ${t.total_vocab} 词 → 按长度过滤掉 ${t.skipped_by_length} 个 → 实际算距离 ${t.compared} 个 → 命中 ${t.hit_count} 个</div>`;
+      if(!t.hits.length){
+        h += `<div class="hint">没有距离 ≤1 的候选。编辑距离阈值太严或该词确实是新词。</div></div>`;
+        continue;
+      }
+      h += `<table><tr><th>候选词</th><th>编辑距离</th><th>文档频率</th></tr>` +
+        t.hits.map(x=>`<tr><td>${esc(x.term)}</td><td class="num">${x.dist}</td><td class="num">${x.df||0}</td></tr>`).join('') +
+        `</table>`;
+      // DP 矩阵可视化
+      if(t.matrix){
+        const m = t.matrix;
+        h += `<div class="hint" style="margin:12px 0 6px">编辑距离矩阵：${esc(m.a)} → ${esc(m.b)}，距离 = <b>${m.distance}</b></div>`;
+        h += `<div class="matrix-wrap"><table class="matrix"><tr><th class="corner">·</th>` +
+          [...m.b].map(c=>`<th>${esc(c)}</th>`).join('') + `</tr>`;
+        for(let i=0;i<=m.a.length;i++){
+          h += `<tr><th class="corner">${i===0?'':esc(m.a[i-1])}</th>`;
+          for(let j=0;j<=m.b.length;j++){
+            const isEnd = (i===m.a.length && j===m.b.length);
+            h += `<td class="${isEnd?'end':''}">${m.matrix[i][j]}</td>`;
+          }
+          h += `</tr>`;
+        }
+        h += `</table></div>`;
+        // 操作序列
+        const OPS = {match:'不变', replace:'替换', delete:'删除', insert:'插入'};
+        const changes = m.ops.filter(o=>o.op!=='match');
+        h += `<div class="ops">` + (changes.length
+          ? changes.map(o=>`<span class="op ${o.op}">${OPS[o.op]}${o.op==='replace'?` ${esc(o.from)}→${esc(o.to)}`:o.op==='delete'?` ${esc(o.from)}`:` ${esc(o.to)}`}</span>`).join('')
+          : `<span class="op match">完全一致，无需修改</span>`) + `</div>`;
+      }
+      h += `</div>`;
+    }
+    $('#corout').innerHTML = h;
+  }catch(err){
+    $('#corout').innerHTML = `<div class="err">${esc(err.message)}</div>`;
+  }
+};
+
 /* ---------------- 语义空间（LSA） ---------------- */
 let semLoaded = false;
 async function loadSemantic(){
@@ -565,7 +683,7 @@ $$('.nav a').forEach(a => a.onclick = e => {
   e.preventDefault();
   $$('.nav a').forEach(x => x.classList.toggle('on', x === a));
   const v = a.dataset.view;
-  ['search','catalog','eval','index','semantic'].forEach(k => {
+  ['search','catalog','eval','index','semantic','correct'].forEach(k => {
     $('#view-' + k).style.display = (k === v) ? '' : 'none';
   });
   if(v === 'eval') loadEval();
@@ -658,7 +776,7 @@ function renderCatalog(d){
     const id = el.dataset.doc;
     api('/api/doc/' + id).then(dd => {
       $$('.nav a').forEach(x => x.classList.toggle('on', x.dataset.view === 'search'));
-      ['search','catalog','eval','index','semantic'].forEach(k => {
+      ['search','catalog','eval','index','semantic','correct'].forEach(k => {
         $('#view-' + k).style.display = (k === 'search') ? '' : 'none';
       });
       $('#q').value = dd.title;
@@ -674,10 +792,12 @@ Promise.all([
   fetch('data/index.json').then(r => { if(!r.ok) throw new Error('index.json '+r.status); return r.json(); }),
   fetch('data/eval.json').then(r => r.ok ? r.json() : null).catch(() => null),
   fetch('data/lsa.json').then(r => r.ok ? r.json() : null).catch(() => null),
-]).then(([idx, ev, lsa]) => {
+  fetch('data/related.json').then(r => r.ok ? r.json() : null).catch(() => null),
+]).then(([idx, ev, lsa, rel]) => {
   S.load(idx);
   if(ev) S.setEval(ev);
   if(lsa) S.loadLSA(lsa);
+  if(rel) S.loadRelated(rel);
   DATA_READY = true;
   const st = S.stats();
   $('#cats').innerHTML = st.categories.map(c =>

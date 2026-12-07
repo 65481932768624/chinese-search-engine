@@ -77,6 +77,71 @@ def api_stats():
     })
 
 
+@app.get("/api/related")
+def api_related():
+    """相关搜索推荐：基于文档共现。"""
+    from .related import get_suggester, diversify
+    idx = ensure_index()
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"query": "", "items": []})
+    toks = T.tokenize_for_query(q)
+    rs = get_suggester(idx)
+    items = diversify(rs.related(toks, 10), idx, toks)[:8]
+    return jsonify({"query": q, "items": [{"term": t, "score": sc} for t, sc in items],
+                    "stats": rs.stats()})
+
+
+def _tokenize_lenient(text, vocab):
+    """纠错专用分词：保留未登录片段。"""
+    s = T.clean(text)
+    out, i = [], 0
+    maxlen = max((len(v) for v in vocab), default=1)
+    while i < len(s):
+        if s[i].isascii() and s[i].isalnum():
+            j = i
+            while j < len(s) and s[j].isascii() and s[j].isalnum():
+                j += 1
+            out.append(s[i:j]); i = j; continue
+        matched = ""
+        for L in range(min(maxlen, len(s) - i), 1, -1):
+            cand = s[i:i + L]
+            if cand in vocab:
+                matched = cand; break
+        if matched:
+            out.append(matched); i += len(matched)
+        else:
+            j = i + 1
+            while j < len(s):
+                if any(s[j:j + L] in vocab for L in range(2, min(maxlen, len(s) - j) + 1)):
+                    break
+                j += 1
+            out.append(s[i:j]); i = j
+    return [t for t in out if len(t) >= 2]
+
+
+@app.get("/api/correct")
+def api_correct():
+    """拼写纠错追踪：返回编辑距离矩阵与扫描统计，供界面可视化。"""
+    idx = ensure_index()
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"query": "", "tokens": []})
+    # 纠错用宽松分词：未登录词必须保留，否则「高血亚」切不出词就没得纠。
+    # 普通检索丢弃未知单字是对的（噪声大），但纠错场景恰恰需要这些未知片段。
+    toks = _tokenize_lenient(q, idx.vocab)
+    out = []
+    for t in toks:
+        tr = T.suggest_trace(t, idx.vocab, max_dist=1, limit=5)
+        if tr["hits"]:
+            # 给第一个候选附上编辑距离矩阵
+            tr["matrix"] = T.edit_matrix(t, tr["hits"][0]["term"])
+            for h in tr["hits"]:
+                h["df"] = idx.df(h["term"])
+        out.append(tr)
+    return jsonify({"query": q, "tokens": out})
+
+
 @app.get("/api/concepts")
 def api_concepts():
     """概念空间最近邻：展示 LSA 的语义能力。"""
@@ -84,7 +149,7 @@ def api_concepts():
     idx = ensure_index()
     lsa = getattr(idx, "_lsa", None)
     if lsa is None:
-        lsa = LSAIndex().build(idx, k=200)
+        lsa = LSAIndex().build(idx, k=350)
         idx._lsa = lsa
     t = (request.args.get("t") or "").strip()
     if not t:
@@ -376,7 +441,27 @@ def main():
     get_testset()
     print("docs=%d terms=%d postings=%d" %
           (STATS["docs"], STATS["terms"], STATS["postings"]))
+    # 后台预热消融缓存：lsa_k_sweep 要跑 9 次 SVD，首次请求约 9 秒
+    threading.Thread(target=_warm_ablation, daemon=True).start()
     app.run(host="127.0.0.1", port=8000, debug=False)
+
+
+def _warm_ablation():
+    """后台预热消融缓存。
+
+    为什么需要：lsa_k_sweep 要跑 9 次 SVD，首次请求要 8.8 秒，
+    页面等不及会显示空白。启动时后台先算好，用户点「评测」时秒开。
+    """
+    try:
+        idx = ensure_index()
+        ts = get_testset()
+        _ABL_CACHE["v"] = {
+            "rows": E.ablation(idx, ts),
+            "sweep": E.alpha_sweep(idx, ts),
+            "lsa_sweep": E.lsa_k_sweep(idx, ts),
+        }
+    except Exception as e:
+        print("warm ablation failed:", e)
 
 
 if __name__ == "__main__":

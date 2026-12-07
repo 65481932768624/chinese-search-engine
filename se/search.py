@@ -275,7 +275,7 @@ def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
         from .semantic import LSAIndex
         lsa = getattr(index, "_lsa", None)
         if lsa is None:
-            lsa = LSAIndex().build(index, k=200)
+            lsa = LSAIndex().build(index, k=350)
             index._lsa = lsa
         # 关键：LSA 是语义召回，不能受 cand 限制。
         # cand 只含"命中查询词"的文档，若用它过滤，LSA 就退化成了关键词匹配，
@@ -301,7 +301,7 @@ def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
         from .semantic import LSAIndex
         lsa = getattr(index, "_lsa", None)
         if lsa is None:
-            lsa = LSAIndex().build(index, k=200)
+            lsa = LSAIndex().build(index, k=350)
             index._lsa = lsa
         bmf = dict(index.bm25f(term_list, k1=k1, b=b, w_title=w_title, topk=None))
         ls = dict(lsa.search(term_list, topk=None))

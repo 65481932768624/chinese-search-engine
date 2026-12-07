@@ -213,9 +213,13 @@ def ablation(index, testset, topk=10):
         ("TF-IDF cosine", dict(mode="tfidf", use_phrase=True)),
         ("hybrid a=0.6", dict(mode="hybrid", use_phrase=True, alpha=0.6)),
         ("RRF fusion", dict(mode="rrf", use_phrase=True)),
-        ("LSA 语义 (k=200)", dict(mode="lsa", use_phrase=True)),
+        ("LSA 语义 (k=350)", dict(mode="lsa", use_phrase=True)),
         ("BM25F + LSA 线性融合", dict(mode="sem+", use_phrase=True)),
     ]
+    # LSA 相关配置前必须重建模型：index._lsa 可能残留别的 k，
+    # 导致「LSA (k=300)」实际跑的是 k=200 的矩阵 —— 指标会对不上扫描表。
+    from .semantic import LSAIndex
+    index._lsa = LSAIndex().build(index, k=350)
     out = []
     for name, kw in configs:
         agg, _ = evaluate(index, testset, topk=topk, **kw)
@@ -235,7 +239,7 @@ def lsa_k_sweep(index, testset, topk=10):
     saved = getattr(index, "_lsa", None)
     rows = []
     try:
-        for k in [20, 50, 100, 150, 200, 250, 300]:
+        for k in [100, 150, 200, 250, 300, 325, 350, 375, 400]:
             index._lsa = LSAIndex().build(index, k=k)
             agg, _ = evaluate(index, testset, topk=topk, mode="lsa")
             rows.append({"k": k, "NDCG@10": agg["NDCG@10"], "MAP": agg["MAP"],

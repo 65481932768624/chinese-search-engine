@@ -232,3 +232,69 @@ def suggest(word: str, vocab, max_dist=1, limit=3):
             cands.append((d, -len(v), v))
     cands.sort()
     return [c[2] for c in cands[:limit]]
+
+
+def edit_matrix(a: str, b: str):
+    """返回编辑距离的完整 DP 矩阵，用于前端可视化。
+
+    matrix[i][j] = a[:i] 与 b[:j] 的编辑距离。
+    回溯路径给出具体操作（替换/插入/删除），这是讲解 Levenshtein 最直观的方式。
+    """
+    la, lb = len(a), len(b)
+    m = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        m[i][0] = i
+    for j in range(lb + 1):
+        m[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            m[i][j] = min(m[i - 1][j] + 1,      # 删除
+                          m[i][j - 1] + 1,      # 插入
+                          m[i - 1][j - 1] + cost)  # 替换/匹配
+    # 回溯出操作序列
+    ops = []
+    i, j = la, lb
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and m[i][j] == m[i - 1][j - 1] + (0 if a[i - 1] == b[j - 1] else 1):
+            ops.append({"op": "match" if a[i - 1] == b[j - 1] else "replace",
+                        "from": a[i - 1], "to": b[j - 1]})
+            i, j = i - 1, j - 1
+        elif i > 0 and m[i][j] == m[i - 1][j] + 1:
+            ops.append({"op": "delete", "from": a[i - 1], "to": ""})
+            i -= 1
+        else:
+            ops.append({"op": "insert", "from": "", "to": b[j - 1]})
+            j -= 1
+    ops.reverse()
+    return {"a": a, "b": b, "matrix": m, "distance": m[la][lb], "ops": ops}
+
+
+def suggest_trace(word: str, vocab, max_dist=1, limit=5):
+    """带过程的纠错：记录扫了多少词、跳过多少、命中多少。
+
+    界面要展示「编辑距离是怎么搜的」，所以必须能报出中间统计。
+    """
+    word = word.lower()
+    total = len(vocab)
+    skipped_len = 0
+    compared = 0
+    hits = []
+    for v in vocab:
+        if abs(len(v) - len(word)) > max_dist:
+            skipped_len += 1
+            continue
+        compared += 1
+        d = edit_distance(word, v)
+        if d <= max_dist:
+            hits.append({"term": v, "dist": d, "df": None})
+    hits.sort(key=lambda x: (x["dist"], -len(x["term"]), x["term"]))
+    return {
+        "query": word,
+        "in_vocab": word in vocab,
+        "total_vocab": total,
+        "skipped_by_length": skipped_len,
+        "compared": compared,
+        "hits": hits[:limit],
+        "hit_count": len(hits),
+    }

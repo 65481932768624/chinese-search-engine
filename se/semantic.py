@@ -214,8 +214,16 @@ def _is_noise(term: str, index) -> bool:
         return True
     if index.df(term) < 3:
         return True
-    # 含虚词字：碎片特征
-    if any(c in _FUNC_CHARS for c in term):
+    # 虚词字判据：碎片是「整词都由虚词字构成」或「虚词字占了大部分」
+    # 不能简单用 any() —— 会误伤真词「碳中和」（含「中」「和」）、「有效性」
+    # 判据改为：虚词字占比 >= 2/3，或长度 2 且全是虚词字
+    n_func = sum(1 for c in term if c in _FUNC_CHARS)
+    if len(term) == 2:
+        # 2 字词：只要含一个虚词字就判碎片。
+        # 代价是误伤少数真词（如「中和」），但 2 字真词在语料里通常有更长形式
+        # （「碳中和」），推荐/邻居里出现短形式意义不大，宁可漏掉。
+        return n_func >= 1
+    if len(term) >= 3 and n_func / len(term) >= 0.67:
         return True
     return False
 

@@ -796,5 +796,163 @@
                    terms: LSA.termList.length, explained: LSA.explained } : null;
   };
 
+
+  /* ============================================================
+   * 相关搜索推荐（基于文档共现）
+   * 与 Python 端 se/related.py 对应，数据由 export_static.py 导出。
+   * ============================================================ */
+  let REL = null;
+
+  S.loadRelated = function (data) {
+    REL = { top: data.top, stats: data.stats };
+    return REL;
+  };
+  S.relatedStats = () => (REL ? REL.stats : { terms: 0, edges: 0 });
+
+  // 功能词黑名单：与 Python 端 se/related.py 的 _is_topic_word 对应。
+  // 浏览器端没有词性标注，用显式列表近似（覆盖语料里实际出现的高频虚词）。
+  const FUNC_WORDS = new Set([
+    '并非','而且','因为','所以','但是','如果','虽然','不过','以及','或者','于是',
+    '达到','进行','通过','关于','对于','由于','根据','按照','除了','包括','属于',
+    '可以','能够','需要','应该','已经','正在','曾经','将要','必须','可能','一定',
+  ]);
+
+  function isTopicWord(t) {
+    if (!t) return false;
+    if (t.length === 1) return !'的了在是为对与和及或也就而把被从向于以之其这那哪个们'.includes(t);
+    if (FUNC_WORDS.has(t)) return false;
+    return true;
+  }
+
+  S.related = function (query, topn) {
+    topn = topn || 8;
+    if (!REL) return [];
+    const terms = tokenize(query);
+    if (!terms.length) return [];
+    const acc = new Map();
+    for (const q of terms) {
+      const lst = REL.top[q];
+      if (!lst) continue;
+      for (const [w, sc] of lst) {
+        if (terms.includes(w)) continue;
+        if (!isTopicWord(w)) continue;
+        acc.set(w, (acc.get(w) || 0) + sc);
+      }
+    }
+    const n = Math.max(1, terms.length);
+    let out = [...acc.entries()].map(([w, v]) => [w, v / n]);
+    // 降权同义变体，让推荐更多样
+    out = out.map(([w, v]) => {
+      let variant = false;
+      for (const q of terms) {
+        if (Math.abs(w.length - q.length) <= 1 && editDistance(w, q) <= 1) variant = true;
+        const syn = S.syn[q] || [];
+        if (syn.includes(w)) variant = true;
+      }
+      return [w, variant ? v * 0.35 : v];
+    });
+    out.sort((a, b) => b[1] - a[1]);
+    return out.slice(0, topn).map(([term, score]) => ({
+      term, score: Math.round(score * 10000) / 10000,
+    }));
+  };
+
+  /* ============================================================
+   * 拼写纠错追踪（编辑距离可视化）
+   * ============================================================ */
+  function editMatrix(a, b) {
+    const la = a.length, lb = b.length;
+    const m = [];
+    for (let i = 0; i <= la; i++) {
+      m.push(new Array(lb + 1).fill(0));
+      m[i][0] = i;
+    }
+    for (let j = 0; j <= lb; j++) m[0][j] = j;
+    for (let i = 1; i <= la; i++) {
+      for (let j = 1; j <= lb; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        m[i][j] = Math.min(m[i - 1][j] + 1, m[i][j - 1] + 1, m[i - 1][j - 1] + cost);
+      }
+    }
+    const ops = [];
+    let i = la, j = lb;
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && m[i][j] === m[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)) {
+        ops.push({ op: a[i - 1] === b[j - 1] ? 'match' : 'replace', from: a[i - 1], to: b[j - 1] });
+        i--; j--;
+      } else if (i > 0 && m[i][j] === m[i - 1][j] + 1) {
+        ops.push({ op: 'delete', from: a[i - 1], to: '' }); i--;
+      } else {
+        ops.push({ op: 'insert', from: '', to: b[j - 1] }); j--;
+      }
+    }
+    ops.reverse();
+    return { a, b, matrix: m, distance: m[la][lb], ops };
+  }
+
+  /* 纠错专用分词：未登录词必须保留下来，否则「高血亚」切不出词就没得纠。
+     普通检索丢弃未知单字是对的（噪声大），但纠错场景恰恰需要这些未知片段。 */
+  function tokenizeLenient(text) {
+    const s = clean(text);
+    const out = [];
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (/[a-z0-9]/.test(ch)) {
+        let j = i;
+        while (j < s.length && /[a-z0-9]/.test(s[j])) j++;
+        out.push(s.slice(i, j));
+        i = j;
+        continue;
+      }
+      let matched = '';
+      const maxLen = Math.min(S.vocabMaxLen, s.length - i);
+      for (let L = maxLen; L >= 2; L--) {
+        const cand = s.slice(i, i + L);
+        if (S.vocab.has(cand)) { matched = cand; break; }
+      }
+      if (matched) { out.push(matched); i += matched.length; }
+      else {
+        // 未知片段：连续收集到下一个能匹配的位置，整体保留
+        let j = i + 1;
+        while (j < s.length) {
+          let hit = false;
+          for (let L = Math.min(S.vocabMaxLen, s.length - j); L >= 2; L--) {
+            if (S.vocab.has(s.slice(j, j + L))) { hit = true; break; }
+          }
+          if (hit) break;
+          j++;
+        }
+        out.push(s.slice(i, j));
+        i = j;
+      }
+    }
+    return out.filter(t => t.length >= 2);
+  }
+
+  S.correct = function (query) {
+    const toks = tokenizeLenient(query);
+    const out = [];
+    for (const t of toks) {
+      const hits = [];
+      let skipped = 0, compared = 0;
+      for (const v of S.vocab) {
+        if (Math.abs(v.length - t.length) > 1) { skipped++; continue; }
+        compared++;
+        const d = editDistance(t, v);
+        if (d <= 1) hits.push({ term: v, dist: d, df: df(v) });
+      }
+      hits.sort((x, y) => x.dist - y.dist || y.term.length - x.term.length);
+      const item = {
+        query: t, in_vocab: S.vocab.has(t), total_vocab: S.vocab.size,
+        skipped_by_length: skipped, compared, hits: hits.slice(0, 5),
+        hit_count: hits.length,
+      };
+      if (hits.length) item.matrix = editMatrix(t, hits[0].term);
+      out.push(item);
+    }
+    return { query, tokens: out };
+  };
+
   global.MiniSearch = S;
 })(window);
