@@ -7,6 +7,7 @@
 import json
 import os
 import time
+import threading
 from collections import Counter
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -76,13 +77,29 @@ def api_stats():
     })
 
 
+@app.get("/api/concepts")
+def api_concepts():
+    """概念空间最近邻：展示 LSA 的语义能力。"""
+    from .semantic import LSAIndex, nearest_concepts
+    idx = ensure_index()
+    lsa = getattr(idx, "_lsa", None)
+    if lsa is None:
+        lsa = LSAIndex().build(idx, k=200)
+        idx._lsa = lsa
+    t = (request.args.get("t") or "").strip()
+    if not t:
+        return jsonify({"term": "", "items": [], "stats": lsa.stats()})
+    items = [{"term": w, "sim": s} for w, s in nearest_concepts(lsa, idx, t, 12)]
+    return jsonify({"term": t, "items": items, "stats": lsa.stats()})
+
+
 @app.get("/api/search")
 def api_search():
     idx = ensure_index()
     q = (request.args.get("q") or "").strip()
     topk = min(50, max(1, int(request.args.get("k", 10))))
     mode = request.args.get("mode", "bm25f")
-    if mode not in ("bm25", "bm25f", "tfidf", "hybrid", "rrf"):
+    if mode not in ("bm25", "bm25f", "tfidf", "hybrid", "rrf", "lsa", "sem+"):
         mode = "bm25f"
     cat = request.args.get("cat") or None
     genre = request.args.get("genre") or None
@@ -152,11 +169,30 @@ def api_eval():
     return jsonify({"aggregate": agg, "per_query": rows, "n_queries": len(ts)})
 
 
+_ABL_CACHE = {}
+_ABL_LOCK = threading.Lock()
+
+
 @app.get("/api/ablation")
 def api_ablation():
+    """消融 + 扫描。结果缓存，且用锁串行化。
+
+    为什么需要锁：lsa_k_sweep 会临时替换 index._lsa 来遍历不同 k，
+    如果此时另一个请求正在用 _lsa 做检索，会读到中间状态的模型 ——
+    表现为「概念邻居相似度全乱」。缓存同时也避免每次刷新重跑 2.3s 的 SVD。
+    """
     idx = ensure_index()
-    return jsonify({"rows": E.ablation(idx, get_testset()),
-                    "sweep": E.alpha_sweep(idx, get_testset())})
+    if "v" in _ABL_CACHE:
+        return jsonify(_ABL_CACHE["v"])
+    with _ABL_LOCK:
+        if "v" not in _ABL_CACHE:
+            ts = get_testset()
+            _ABL_CACHE["v"] = {
+                "rows": E.ablation(idx, ts),
+                "sweep": E.alpha_sweep(idx, ts),
+                "lsa_sweep": E.lsa_k_sweep(idx, ts),
+            }
+    return jsonify(_ABL_CACHE["v"])
 
 
 @app.get("/api/suggest")

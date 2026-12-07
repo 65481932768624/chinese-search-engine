@@ -213,6 +213,8 @@ def ablation(index, testset, topk=10):
         ("TF-IDF cosine", dict(mode="tfidf", use_phrase=True)),
         ("hybrid a=0.6", dict(mode="hybrid", use_phrase=True, alpha=0.6)),
         ("RRF fusion", dict(mode="rrf", use_phrase=True)),
+        ("LSA 语义 (k=200)", dict(mode="lsa", use_phrase=True)),
+        ("BM25F + LSA 线性融合", dict(mode="sem+", use_phrase=True)),
     ]
     out = []
     for name, kw in configs:
@@ -220,6 +222,28 @@ def ablation(index, testset, topk=10):
         agg["config"] = name
         out.append(agg)
     return out
+
+
+def lsa_k_sweep(index, testset, topk=10):
+    """LSA 维度扫描：k 太小丢信息，k 太大 1/sigma 数值不稳定。
+
+    注意：扫描会临时替换 index._lsa，结束后必须恢复原对象。
+    否则最后一次 k=300 的模型会污染后续所有查询 —— 这个 bug 真的踩过：
+    扫参后 /api/concepts 返回的相似度全乱了。
+    """
+    from .semantic import LSAIndex
+    saved = getattr(index, "_lsa", None)
+    rows = []
+    try:
+        for k in [20, 50, 100, 150, 200, 250, 300]:
+            index._lsa = LSAIndex().build(index, k=k)
+            agg, _ = evaluate(index, testset, topk=topk, mode="lsa")
+            rows.append({"k": k, "NDCG@10": agg["NDCG@10"], "MAP": agg["MAP"],
+                         "MRR": agg["MRR"], "P@5": agg["P@5"],
+                         "explained": index._lsa.explained})
+    finally:
+        index._lsa = saved      # 恢复，避免污染
+    return rows
 
 
 def alpha_sweep(index, testset, topk=10):

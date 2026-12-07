@@ -146,6 +146,7 @@
       <a href="#" data-view="catalog">能搜什么</a>
       <a href="#" data-view="eval">评测</a>
       <a href="#" data-view="index">索引结构</a>
+      <a href="#" data-view="semantic">语义空间</a>
     </nav>
   </header>
 
@@ -167,6 +168,8 @@
       <span class="chip" data-mode="tfidf">TF-IDF</span>
       <span class="chip" data-mode="hybrid">混合</span>
       <span class="chip" data-mode="rrf">RRF</span>
+      <span class="chip" data-mode="lsa">LSA 语义</span>
+      <span class="chip" data-mode="sem+">语义融合</span>
       <span class="spacer"></span>
       <span id="cats"></span>
     </div>
@@ -191,6 +194,21 @@
       <button type="submit">查看</button>
     </form>
     <div id="idxout"></div>
+  </div>
+
+  <div id="view-semantic" style="display:none">
+    <h2>语义空间（LSA）</h2>
+    <div class="hint">
+      对 TF-IDF 矩阵做截断 SVD，把文档从「词空间」投影到「概念空间」。
+      下面输入一个词，看它在概念空间里最接近哪些词 ——
+      往往是<b>字面完全不同但语义相关</b>的，这正是词面匹配做不到的。
+    </div>
+    <div id="lsastats" class="stats" style="margin-top:14px"></div>
+    <form class="searchbar" id="semform" style="margin-top:14px">
+      <input id="semterm" placeholder="例如：倒排索引 / 碳中和 / 高血压" autocomplete="off">
+      <button type="submit">查看概念邻居</button>
+    </form>
+    <div id="semout"></div>
   </div>
 </div>
 
@@ -230,6 +248,10 @@ function api(path){
   }
   if(p === '/api/catalog'){ return Promise.resolve(S.catalog()); }
   if(p === '/api/ablation'){ return Promise.resolve(S.ablation()); }
+  if(p === '/api/concepts'){
+    const t = qs.get('t')||'';
+    return Promise.resolve({term: t, items: S.concepts(t, 12), stats: S.lsaStats()});
+  }
   if(p === '/api/eval'){ return Promise.resolve(S.evalAgg()); }
   if(p.startsWith('/api/term/')){ return Promise.resolve(S.term(decodeURIComponent(p.slice(10)))); }
   if(p.startsWith('/api/doc/')){ return Promise.resolve(S.doc(+p.slice(9))); }
@@ -435,6 +457,22 @@ async function loadEval(){
         <td class="num">${x.MAP}</td><td class="num">${x.MRR}</td></tr>`).join('') +
       `</table>`;
 
+    if(ab.lsa_sweep && ab.lsa_sweep.length){
+      const lk = ab.lsa_sweep;
+      const lmx = Math.max(...lk.map(x=>x['NDCG@10']));
+      const bestK = lk.reduce((a,b)=>b['NDCG@10']>a['NDCG@10']?b:a);
+      h += `<h2>LSA 维度扫描</h2>
+        <div class="hint">k 是保留的奇异值个数。k 太小丢语义信息，太大则 1/σ 数值不稳定 ——
+        最优在 k=${bestK.k}，再往上反而下降。</div>
+        <table><tr><th>k</th><th>NDCG@10</th><th>MAP</th><th>MRR</th><th>解释方差</th></tr>` +
+        lk.map(x=>`<tr class="${x.k===bestK.k?'best':''}">
+          <td class="num">${x.k}</td>
+          <td class="num">${x['NDCG@10']}<div class="bar"><i style="width:${x['NDCG@10']/lmx*100}%"></i></div></td>
+          <td class="num">${x.MAP}</td><td class="num">${x.MRR}</td>
+          <td class="num">${(x.explained*100).toFixed(1)}%</td></tr>`).join('') +
+        `</table>`;
+    }
+
     h += `<h2>逐条 query 明细</h2>
       <table><tr><th>query</th><th>相关数</th><th>P@5</th><th>R@10</th><th>NDCG@10</th></tr>` +
       ev.per_query.map(r=>`<tr><td>${esc(r.query)}</td>
@@ -447,6 +485,51 @@ async function loadEval(){
     $('#evalout').innerHTML = `<div class="err">加载失败：${esc(e.message)}</div>`;
   }
 }
+
+
+/* ---------------- 语义空间（LSA） ---------------- */
+let semLoaded = false;
+async function loadSemantic(){
+  if(semLoaded) return;
+  semLoaded = true;
+  try{
+    const st = await api('/api/concepts?t=');
+    const s = st.stats || {};
+    $('#lsastats').className = 'stat-grid';
+    $('#lsastats').innerHTML = [
+      ['维度 k', s.k], ['文档数', s.docs], ['词项数', s.terms],
+      ['解释方差', s.explained != null ? (s.explained*100).toFixed(1)+'%' : '—'],
+    ].map(([k,v])=>`<div class="stat-box"><div class="v">${esc(String(v))}</div>
+      <div class="l">${esc(k)}</div></div>`).join('');
+    $('#semout').innerHTML = '<div class="hint">输入一个词查看概念邻居。</div>';
+  }catch(e){
+    $('#semout').innerHTML = `<div class="err">${esc(e.message)}</div>`;
+  }
+}
+
+$('#semform').onsubmit = async e => {
+  e.preventDefault();
+  const t = $('#semterm').value.trim();
+  if(!t) return;
+  $('#semout').innerHTML = '<div class="loading">计算中…</div>';
+  try{
+    const r = await api('/api/concepts?t=' + encodeURIComponent(t));
+    if(!r.items.length){
+      $('#semout').innerHTML = `<div class="hint">词项「${esc(t)}」不在索引词表里，或没有足够上下文。</div>`;
+      return;
+    }
+    const mx = r.items[0].sim || 1;
+    $('#semout').innerHTML = `<div class="panel"><h4>「${esc(r.term)}」在概念空间中的邻居</h4>
+      <div class="hint" style="margin:0 0 12px">余弦相似度越高，说明两个词在语料中的使用语境越接近。</div>` +
+      r.items.map(x=>`<div class="hist-row">
+        <span class="lb" style="width:auto;min-width:110px">${esc(x.term)}</span>
+        <span class="bx"><i style="width:${(x.sim/mx*100).toFixed(1)}%"></i></span>
+        <span class="nm">${x.sim.toFixed(3)}</span></div>`).join('') +
+      `</div>`;
+  }catch(e){
+    $('#semout').innerHTML = `<div class="err">${esc(e.message)}</div>`;
+  }
+};
 
 /* ---------------- 索引查看 ---------------- */
 $('#termform').onsubmit = async e => {
@@ -482,11 +565,12 @@ $$('.nav a').forEach(a => a.onclick = e => {
   e.preventDefault();
   $$('.nav a').forEach(x => x.classList.toggle('on', x === a));
   const v = a.dataset.view;
-  ['search','catalog','eval','index'].forEach(k => {
+  ['search','catalog','eval','index','semantic'].forEach(k => {
     $('#view-' + k).style.display = (k === v) ? '' : 'none';
   });
   if(v === 'eval') loadEval();
   if(v === 'catalog') loadCatalog();
+  if(v === 'semantic') loadSemantic();
   if(v === 'search' && !$('#out').innerHTML) $('#out').innerHTML = welcome();
 });
 
@@ -574,7 +658,7 @@ function renderCatalog(d){
     const id = el.dataset.doc;
     api('/api/doc/' + id).then(dd => {
       $$('.nav a').forEach(x => x.classList.toggle('on', x.dataset.view === 'search'));
-      ['search','catalog','eval','index'].forEach(k => {
+      ['search','catalog','eval','index','semantic'].forEach(k => {
         $('#view-' + k).style.display = (k === 'search') ? '' : 'none';
       });
       $('#q').value = dd.title;
@@ -589,9 +673,11 @@ $('#out').innerHTML = '<div class="loading">正在加载索引（1.0 MB）…</d
 Promise.all([
   fetch('data/index.json').then(r => { if(!r.ok) throw new Error('index.json '+r.status); return r.json(); }),
   fetch('data/eval.json').then(r => r.ok ? r.json() : null).catch(() => null),
-]).then(([idx, ev]) => {
+  fetch('data/lsa.json').then(r => r.ok ? r.json() : null).catch(() => null),
+]).then(([idx, ev, lsa]) => {
   S.load(idx);
   if(ev) S.setEval(ev);
+  if(lsa) S.loadLSA(lsa);
   DATA_READY = true;
   const st = S.stats();
   $('#cats').innerHTML = st.categories.map(c =>

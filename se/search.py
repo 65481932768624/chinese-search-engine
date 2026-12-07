@@ -270,7 +270,65 @@ def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
 
     bmn, tfn = norm(bm), norm(tf)
 
-    if mode == "rrf":
+    if mode in ("lsa", "sem"):
+        # LSA 语义检索：查询投影到概念空间后与文档向量做余弦
+        from .semantic import LSAIndex
+        lsa = getattr(index, "_lsa", None)
+        if lsa is None:
+            lsa = LSAIndex().build(index, k=200)
+            index._lsa = lsa
+        # 关键：LSA 是语义召回，不能受 cand 限制。
+        # cand 只含"命中查询词"的文档，若用它过滤，LSA 就退化成了关键词匹配，
+        # 完全丧失"词不同但语义相近"的能力 —— 这正是 LSA 存在的意义。
+        # 但仍需尊重类目/体裁筛选，那两个是用户显式约束。
+        ranked = lsa.search(term_list, topk=None)
+        scored = [(d, sc) for d, sc in ranked
+                  if (not category or index.docs[d].category == category)
+                  and (not genre or getattr(index.docs[d], "genre", "") == genre)]
+        scored.sort(key=lambda x: (-x[1], x[0]))
+        hits = []
+        for d, sc in scored[:topk]:
+            doc = index.docs[d]
+            matched = [t for t, _ in term_list
+                       if any(p.doc_id == d for p in index.postings.get(t, ()))]
+            hits.append(Hit(d, sc, doc, _snippet(doc, matched), matched,
+                            _title_hit(doc, matched)))
+        return {"plan": plan.to_dict(), "total": len(scored),
+                "hits": [h.to_dict() for h in hits],
+                "took_terms": len(term_list)}
+    elif mode == "sem+":
+        # BM25F 与 LSA 线性融合（分数各自归一化后加权）
+        from .semantic import LSAIndex
+        lsa = getattr(index, "_lsa", None)
+        if lsa is None:
+            lsa = LSAIndex().build(index, k=200)
+            index._lsa = lsa
+        bmf = dict(index.bm25f(term_list, k1=k1, b=b, w_title=w_title, topk=None))
+        ls = dict(lsa.search(term_list, topk=None))
+        mb = max(bmf.values()) if bmf else 1.0
+        ml = max(ls.values()) if ls else 1.0
+        def ok(d):
+            return ((not category or index.docs[d].category == category)
+                    and (not genre or getattr(index.docs[d], "genre", "") == genre))
+        agg = {}
+        for d, v in bmf.items():
+            if d in cand and ok(d):
+                agg[d] = agg.get(d, 0.0) + 0.5 * (v / mb)
+        for d, v in ls.items():
+            if ok(d):
+                agg[d] = agg.get(d, 0.0) + 0.5 * (v / ml)
+        scored = sorted(agg.items(), key=lambda x: (-x[1], x[0]))
+        hits = []
+        for d, sc in scored[:topk]:
+            doc = index.docs[d]
+            matched = [t for t, _ in term_list
+                       if any(p.doc_id == d for p in index.postings.get(t, ()))]
+            hits.append(Hit(d, sc, doc, _snippet(doc, matched), matched,
+                            _title_hit(doc, matched)))
+        return {"plan": plan.to_dict(), "total": len(scored),
+                "hits": [h.to_dict() for h in hits],
+                "took_terms": len(term_list)}
+    elif mode == "rrf":
         fused = _rrf([bm_rank, tf_rank])
         scored = [(d, s) for d, s in fused.items() if d in cand]
         scored.sort(key=lambda x: (-x[1], x[0]))

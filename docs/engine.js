@@ -410,7 +410,36 @@
 
     // 打分
     let scored = [];
-    if (mode === 'rrf') {
+    if (mode === 'lsa' || mode === 'sem') {
+      // LSA 语义召回：不受 cand（词项召回集）限制，否则退化成关键词匹配
+      const ranked = lsaSearch(terms, null);
+      scored = ranked.filter(([d]) => {
+        const doc = S.docs[d - 1];
+        if (category && doc.c !== category) return false;
+        if (genre && (doc.g || '') !== genre) return false;
+        return true;
+      });
+    } else if (mode === 'sem+') {
+      // BM25F 与 LSA 线性融合，分数各自归一化
+      const bmf = bm25f(terms, P.k1, P.b, P.wTitle, P.wBody);
+      const ls = new Map(lsaSearch(terms, null));
+      const mb = Math.max(...bmf.values(), 1e-9);
+      const ml = Math.max(...ls.values(), 1e-9);
+      const agg = new Map();
+      for (const [d, v] of bmf) {
+        const doc = S.docs[d - 1];
+        if (category && doc.c !== category) continue;
+        if (genre && (doc.g || '') !== genre) continue;
+        agg.set(d, (agg.get(d) || 0) + 0.5 * (v / mb));
+      }
+      for (const [d, v] of ls) {
+        const doc = S.docs[d - 1];
+        if (category && doc.c !== category) continue;
+        if (genre && (doc.g || '') !== genre) continue;
+        agg.set(d, (agg.get(d) || 0) + 0.5 * (v / ml));
+      }
+      scored = [...agg.entries()];
+    } else if (mode === 'rrf') {
       const bm = bm25(terms, P.k1, P.b);
       const tf = tfidf(terms);
       const bmRank = [...bm.entries()].filter(([d]) => cand.has(d))
@@ -635,8 +664,9 @@
              n_queries: S._eval.n_queries };
   };
   S.ablation = function () {
-    if (!S._eval) return { rows: [], sweep: [] };
-    return { rows: S._eval.ablation, sweep: S._eval.sweep };
+    if (!S._eval) return { rows: [], sweep: [], lsa_sweep: [] };
+    return { rows: S._eval.ablation, sweep: S._eval.sweep,
+             lsa_sweep: S._eval.lsa_sweep || [] };
   };
 
   S.suggest = function (q) {
@@ -648,6 +678,122 @@
       }
     }
     return out.slice(0, 6);
+  };
+
+
+  /* ============================================================
+   * LSA 语义检索（浏览器端）
+   *
+   * 与 Python 端 se/semantic.py 对应：文档向量与词投影都是 Python 端
+   * 用 numpy SVD 算好后导出的，这里只做余弦检索。
+   * 浏览器不做 SVD —— 720×979 矩阵的 SVD 要几秒，会卡住首屏。
+   * ============================================================ */
+  let LSA = null;
+
+  S.loadLSA = function (data) {
+    const scale = data.scale || 127;
+    LSA = {
+      k: data.k,
+      docIds: data.doc_ids,
+      docVec: data.doc_vec,          // n × k，int8
+      termList: data.term_list,
+      termProj: data.term_proj,      // m × k，int8
+      termIdx: new Map(data.term_list.map((t, i) => [t, i])),
+      termIdf: data.term_idf,
+      scale,
+      explained: data.explained,
+    };
+    // 预先算好每行的模长，避免每次查询重复求范数
+    LSA.docNorm = new Float32Array(LSA.docVec.length);
+    for (let i = 0; i < LSA.docVec.length; i++) {
+      let s = 0;
+      const row = LSA.docVec[i];
+      for (let j = 0; j < row.length; j++) s += row[j] * row[j];
+      LSA.docNorm[i] = Math.sqrt(s) || 1;
+    }
+    return LSA;
+  };
+
+  S.hasLSA = () => !!LSA;
+
+  // 把查询词映射到概念空间
+  function lsaQueryVec(terms) {
+    if (!LSA) return null;
+    const acc = new Float32Array(LSA.k);
+    let hit = false;
+    for (const [term, w] of terms) {
+      const i = LSA.termIdx.get(term);
+      if (i === undefined) continue;
+      const row = LSA.termProj[i];
+      const idf = LSA.termIdf[term] || 0;
+      const wt = w * idf;
+      for (let j = 0; j < LSA.k; j++) acc[j] += row[j] * wt;
+      hit = true;
+    }
+    if (!hit) return null;
+    let n = 0;
+    for (let j = 0; j < LSA.k; j++) n += acc[j] * acc[j];
+    n = Math.sqrt(n);
+    if (n <= 0) return null;
+    for (let j = 0; j < LSA.k; j++) acc[j] /= n;
+    return acc;
+  }
+
+  function lsaSearch(terms, topk) {
+    const qv = lsaQueryVec(terms);
+    if (!qv) return [];
+    const sims = new Float32Array(LSA.docVec.length);
+    for (let i = 0; i < LSA.docVec.length; i++) {
+      const row = LSA.docVec[i];
+      let dot = 0;
+      for (let j = 0; j < LSA.k; j++) dot += row[j] * qv[j];
+      sims[i] = dot / LSA.docNorm[i];
+    }
+    const idx = [];
+    for (let i = 0; i < sims.length; i++) if (sims[i] > 0) idx.push(i);
+    idx.sort((a, b) => sims[b] - sims[a]);
+    const take = topk == null ? idx.length : Math.min(topk, idx.length);
+    return idx.slice(0, take).map(i => [LSA.docIds[i], sims[i]]);
+  }
+
+  // 碎片过滤：与 Python 端 se/semantic.py 的 _is_noise 保持一致
+  const FUNC_CHARS = new Set('的了在是为对与和及或也都就而把被从向于以之其这那哪个们上中下里外度'.split(''));
+  function isNoise(t) {
+    if (!t || t.length < 2) return true;
+    if (/[0-9]/.test(t)) return true;
+    if (df(t) < 3) return true;
+    for (const c of t) if (FUNC_CHARS.has(c)) return true;
+    return false;
+  }
+
+  // 概念空间最近邻 —— 展示 LSA 语义能力最直观的方式
+  S.concepts = function (term, topn) {
+    topn = topn || 10;
+    if (!LSA) return [];
+    const i = LSA.termIdx.get(term);
+    if (i === undefined) return [];
+    const a = LSA.termProj[i];
+    let an = 0;
+    for (let j = 0; j < LSA.k; j++) an += a[j] * a[j];
+    an = Math.sqrt(an) || 1;
+    const scored = [];
+    for (let r = 0; r < LSA.termProj.length; r++) {
+      if (r === i) continue;
+      const cand = LSA.termList[r];
+      if (isNoise(cand)) continue;
+      const b = LSA.termProj[r];
+      let dot = 0, bn = 0;
+      for (let j = 0; j < LSA.k; j++) { dot += a[j] * b[j]; bn += b[j] * b[j]; }
+      bn = Math.sqrt(bn) || 1;
+      scored.push([cand, dot / (an * bn)]);
+    }
+    scored.sort((x, y) => y[1] - x[1]);
+    return scored.slice(0, topn).map(([t, s]) => ({ term: t, sim: Math.round(s * 1000) / 1000 }));
+  };
+
+  S.lsaStats = function () {
+    return LSA ? { k: LSA.k, docs: LSA.docIds.length,
+                   terms: LSA.termList.length, explained: LSA.explained } : null;
   };
 
   global.MiniSearch = S;
