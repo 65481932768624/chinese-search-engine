@@ -170,12 +170,16 @@
       <span class="spacer"></span>
       <span id="cats"></span>
     </div>
+    <div class="toolbar" style="margin-top:-8px">
+      <span>体裁：</span>
+      <span id="gens"></span>
+    </div>
     <div id="out"></div>
   </div>
 
   <div id="view-eval" style="display:none">
     <h2>离线评测</h2>
-    <div class="hint">45 条人工标注 query，标注基于文档主题而非关键词匹配。</div>
+    <div class="hint">45 条 query，相关性按「核心词覆盖度」规则生成 —— 规则细节见下方说明。</div>
     <div id="evalout"><div class="loading">加载中…</div></div>
   </div>
 
@@ -194,7 +198,7 @@
 <script>
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-let MODE = 'bm25f', CAT = null;
+let MODE = 'bm25f', CAT = null, GENRE = null;
 
 /* 文本转义（用于元素内容） */
 const esc = s => (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -220,6 +224,7 @@ function api(path){
       topk: +(qs.get('k')||10),
       mode: qs.get('mode')||'bm25f',
       category: qs.get('cat')||null,
+      genre: qs.get('genre')||null,
       alpha: +(qs.get('alpha')||0.6),
     }));
   }
@@ -252,6 +257,7 @@ async function run(){
   $('#out').innerHTML = '<div class="loading">检索中…</div>';
   const params = new URLSearchParams({q, k:10, mode:MODE});
   if(CAT) params.set('cat', CAT);
+  if(GENRE) params.set('genre', GENRE);
   let r;
   try{ r = await api('/api/search?' + params); }
   catch(e){ if(my===seq) $('#out').innerHTML = `<div class="err">请求失败：${esc(e.message)}</div>`; return; }
@@ -319,6 +325,7 @@ function render(r){
     <span>耗时 <b>${r.took_ms}</b> ms</span>
     <span>打分 <b>${esc(r.mode)}</b></span>
     ${r.category ? `<span>类目 <b>${esc(r.category)}</b></span>` : ''}
+    ${GENRE ? `<span>体裁 <b>${esc(GENRE)}</b></span>` : ''}
     <span>检索词 <b>${(p.terms||[]).length}</b></span>
   </div>`;
 
@@ -349,7 +356,7 @@ function render(r){
       <div class="tags">
         <span class="tag score">#${i+1} · ${h.score}</span>
         <span class="tag">${esc(h.category)}</span>
-        <span class="tag">${esc(h.source)}</span>
+        ${h.genre ? `<span class="tag">${esc(h.genre)}</span>` : `<span class="tag">${esc(h.source)}</span>`}
         <span class="tag">${esc(h.date)}</span>
         ${h.title_hit ? '<span class="tag titlehit">标题命中</span>' : ''}
         ${(h.matched_terms||[]).slice(0,4).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}
@@ -392,14 +399,31 @@ async function loadEval(){
       <tr>${['P@5','P@10','R@10','R@50','MRR','MAP','NDCG@10']
         .map(k=>`<td class="num">${a[k]}</td>`).join('')}</tr></table></div>`;
 
+    // 数据集概况 + 标注方法说明
+    h += `<div class="panel"><h4>测试集怎么来的</h4>
+      <div class="hint" style="margin:0">
+        45 条 query，覆盖 8 个领域。相关性<b>不是人工标注</b>，而是按「查询覆盖度」规则生成：<br>
+        文档命中了查询核心词的比例越高、越常出现在标题里，相关性越高。<br><br>
+        <b>规则迭代了三次</b>，这本身是本次实验最有价值的部分：<br>
+        ① v1「标题命中 + 正文命中 2 个主题词」→ 门槛过高，45 条 query 丢掉 11 条；<br>
+        ② v2「标题命中 1 个即 rel=2」→ 太松，且导致 BM25F 的标题权重在网格搜索中一路顶到边界（w=15），
+           因为<b>标注本身在奖励标题匹配</b>，模型只是在迎合标注；<br>
+        ③ v3 改为按「核心词覆盖度」分档 → 45 条全部保留，标题权重落在 6.0 而非边界。
+      </div></div>`;
+
     const rows = ab.rows;
     const best = Math.max(...rows.map(r=>r['NDCG@10']));
     h += `<h2>消融实验</h2><div class="hint">逐个关闭组件，观察指标变化。</div>
-      <table><tr><th>配置</th><th>NDCG@10</th><th>MAP</th><th>MRR</th><th>P@5</th></tr>` +
-      rows.map(r=>`<tr class="${r['NDCG@10']===best?'best':''}">
+      <table><tr><th>配置</th><th>NDCG@10</th><th>相对最优</th><th>MAP</th><th>MRR</th><th>P@5</th></tr>` +
+      rows.map(r=>{
+        const d = r['NDCG@10'] - best;
+        const dt = d >= 0 ? '—' : `<span style="color:#c0392b">${(d*100).toFixed(1)} pt</span>`;
+        return `<tr class="${r['NDCG@10']===best?'best':''}">
         <td>${esc(r.config)}</td>
-        <td class="num">${r['NDCG@10']}</td><td class="num">${r.MAP}</td>
-        <td class="num">${r.MRR}</td><td class="num">${r['P@5']}</td></tr>`).join('') +
+        <td class="num">${r['NDCG@10']}</td><td class="num">${dt}</td>
+        <td class="num">${r.MAP}</td>
+        <td class="num">${r.MRR}</td><td class="num">${r['P@5']}</td></tr>`;
+      }).join('') +
       `</table>`;
 
     const sw = ab.sweep;
@@ -578,6 +602,16 @@ Promise.all([
     $$('#cats .chip').forEach(x => x.classList.toggle('on', x.dataset.cat === CAT));
     run();
   });
+  if(st.genres){
+    $('#gens').innerHTML = st.genres.map(g =>
+      `<span class="chip" data-genre="${escAttr(g.name)}">${esc(g.name)} ${g.count}</span>`).join(' ');
+    $$('#gens .chip').forEach(el => el.onclick = () => {
+      const v = el.dataset.genre;
+      GENRE = (GENRE === v) ? null : v;
+      $$('#gens .chip').forEach(x => x.classList.toggle('on', x.dataset.genre === GENRE));
+      run();
+    });
+  }
   $('#out').innerHTML = welcome();
   // 预热：首次查询会建 doc_norm 缓存
   S.search('预热', {topk:1});

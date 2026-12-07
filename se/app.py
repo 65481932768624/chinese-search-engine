@@ -67,9 +67,11 @@ def get_testset():
 def api_stats():
     idx = ensure_index()
     cats = Counter(d.category for d in idx.docs.values())
+    gens = Counter(getattr(d, "genre", "") or "未分类" for d in idx.docs.values())
     return jsonify({
         **STATS,
         "categories": [{"name": k, "count": v} for k, v in cats.most_common()],
+        "genres": [{"name": k, "count": v} for k, v in gens.most_common()],
         "uptime_s": round(time.time() - START_TS, 1),
     })
 
@@ -83,15 +85,18 @@ def api_search():
     if mode not in ("bm25", "bm25f", "tfidf", "hybrid", "rrf"):
         mode = "bm25f"
     cat = request.args.get("cat") or None
+    genre = request.args.get("genre") or None
     alpha = float(request.args.get("alpha", 0.6))
 
     t0 = time.perf_counter()
-    res = S.search(idx, q, topk=topk, mode=mode, category=cat, alpha=alpha)
+    res = S.search(idx, q, topk=topk, mode=mode, category=cat,
+                   genre=genre, alpha=alpha)
     took = (time.perf_counter() - t0) * 1000
 
     res["took_ms"] = round(took, 2)
     res["mode"] = mode
     res["category"] = cat
+    res["genre"] = genre
     res["query"] = q
 
     # 相关搜索推荐：用结果文档的高频词反推

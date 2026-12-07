@@ -29,6 +29,7 @@ class Doc:
     category: str = ""
     source: str = ""
     date: str = ""
+    genre: str = ""
 
     def to_dict(self):
         return asdict(self)

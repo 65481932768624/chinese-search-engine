@@ -59,6 +59,7 @@ class Hit:
             "title": d.title,
             "url": d.url,
             "category": d.category,
+            "genre": getattr(d, "genre", ""),
             "source": d.source,
             "date": d.date,
             "snippet": self.snippet,
@@ -218,8 +219,8 @@ def _rrf(rank_lists, k=60):
 
 
 def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
-           category=None, use_phrase=True, alpha=0.6,
-           w_title=1.5, b=0.3, k1=2.0) -> dict:
+           category=None, genre=None, use_phrase=True, alpha=0.6,
+           w_title=6.0, b=0.9, k1=3.0) -> dict:
     """mode: bm25 | bm25f | tfidf | hybrid（分数融合）| rrf（名次融合）。
 
     w_title / b / k1 仅对 bm25f 生效，默认值来自 eval.py 的网格搜索。
@@ -246,6 +247,8 @@ def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
 
     if category:
         cand = {d for d in cand if index.docs[d].category == category}
+    if genre:
+        cand = {d for d in cand if getattr(index.docs[d], "genre", "") == genre}
 
     if not cand:
         return {"plan": plan.to_dict(), "total": 0, "hits": [], "took_terms": len(term_list)}

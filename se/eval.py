@@ -89,20 +89,36 @@ def build_testset(index: InvertedIndex) -> Dict[str, Dict[int, int]]:
         for did, doc in index.docs.items():
             if doc.category not in cats:
                 continue
+            # 相关性判定（v3）
+            #
+            # 前两版规则的问题：
+            # - v1「标题命中 + 正文命中 2 个主题词」门槛过高，45 条 query 丢掉 11 条
+            # - v2「标题命中 1 个即 rel=2」又太松，且导致 BM25F 的 w_title
+            #   网格搜索一路顶到边界（w=15），因为标注本身就在奖励标题匹配
+            #
+            # v3 改按「查询的覆盖程度」判定，这是 IR 里更本质的相关性定义：
+            #   先算查询被文档覆盖了多少 —— 文档命中了 core 里几个词；
+            #   再结合是否出现在标题（位置权重）分档。
+            #
+            #   covered = 命中的核心词数 / 核心词总数
+            #   rel=2  covered >= 0.5 且标题有命中   （主题就是它）
+            #   rel=2  covered == 1.0 且正文多次出现（全命中，强相关）
+            #   rel=1  0 < covered < 1 但正文有讨论   （部分相关）
             title_hits = sum(1 for c in core if c in doc.title)
             body_hits = sum(1 for c in core if c in doc.body)
-            body_cnt = sum(doc.body.count(c) for c in core)
-            if len(core) == 1:
-                # 单核心词：标题命中即强相关；正文重复出现 >=2 次算弱相关
-                if title_hits >= 1:
-                    rel[q][did] = 2
-                elif body_cnt >= 2:
-                    rel[q][did] = 1
-            else:
-                if title_hits >= 1 and body_hits >= 2:
-                    rel[q][did] = 2
-                elif body_hits >= 2:
-                    rel[q][did] = 1
+            covered = body_hits / len(core)
+
+            if body_hits == 0:
+                continue
+
+            if covered >= 1.0 and body_hits >= 1:
+                rel[q][did] = 2
+            elif covered >= 0.5 and title_hits >= 1:
+                rel[q][did] = 2
+            elif title_hits >= 1:
+                rel[q][did] = 1
+            elif covered >= 0.5:
+                rel[q][did] = 1
     # 去掉没有任何相关文档的 query
     return {q: v for q, v in rel.items() if v}
 

@@ -86,7 +86,15 @@ def main():
     print("  postings 总数 : %d" % st["postings"])
     print("  平均文档长度  : %.1f tokens" % st["avgdl"])
     print("  构建耗时      : %.2f s  (%.0f docs/s)" % (build_s, st["docs"] / build_s))
-    print("  索引体积      : %.1f KB" % (os.path.getsize(os.path.join(here, "data", "index.pkl")) / 1024))
+    # 序列化一次以测量真实体积（不依赖是否已存在 index.pkl）
+    import tempfile
+    tmp = os.path.join(tempfile.gettempdir(), "_bench_index.pkl")
+    idx.save(tmp)
+    print("  索引体积      : %.1f KB" % (os.path.getsize(tmp) / 1024))
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
 
     print()
     print("=" * 62)

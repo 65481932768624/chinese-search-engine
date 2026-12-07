@@ -170,6 +170,10 @@
       <span class="spacer"></span>
       <span id="cats"></span>
     </div>
+    <div class="toolbar" style="margin-top:-8px">
+      <span>体裁：</span>
+      <span id="gens"></span>
+    </div>
     <div id="out"></div>
   </div>
 
@@ -193,7 +197,7 @@
 <script>
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-let MODE = 'bm25f', CAT = null;
+let MODE = 'bm25f', CAT = null, GENRE = null;
 
 /* 文本转义（用于元素内容） */
 const esc = s => (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -217,6 +221,16 @@ api('/api/stats').then(s => {
     $$('#cats .chip').forEach(x => x.classList.toggle('on', x.dataset.cat === CAT));
     run();
   });
+  if(s.genres){
+    $('#gens').innerHTML = s.genres.map(g =>
+      `<span class="chip" data-genre="${escAttr(g.name)}">${esc(g.name)} ${g.count}</span>`).join(' ');
+    $$('#gens .chip').forEach(el => el.onclick = () => {
+      const v = el.dataset.genre;
+      GENRE = (GENRE === v) ? null : v;
+      $$('#gens .chip').forEach(x => x.classList.toggle('on', x.dataset.genre === GENRE));
+      run();
+    });
+  }
 }).catch(()=>{});
 
 /* ---------------- 模式切换 ---------------- */
@@ -235,6 +249,7 @@ async function run(){
   $('#out').innerHTML = '<div class="loading">检索中…</div>';
   const params = new URLSearchParams({q, k:10, mode:MODE});
   if(CAT) params.set('cat', CAT);
+  if(GENRE) params.set('genre', GENRE);
   let r;
   try{ r = await api('/api/search?' + params); }
   catch(e){ if(my===seq) $('#out').innerHTML = `<div class="err">请求失败：${esc(e.message)}</div>`; return; }
@@ -302,6 +317,7 @@ function render(r){
     <span>耗时 <b>${r.took_ms}</b> ms</span>
     <span>打分 <b>${esc(r.mode)}</b></span>
     ${r.category ? `<span>类目 <b>${esc(r.category)}</b></span>` : ''}
+    ${GENRE ? `<span>体裁 <b>${esc(GENRE)}</b></span>` : ''}
     <span>检索词 <b>${(p.terms||[]).length}</b></span>
   </div>`;
 
@@ -332,7 +348,7 @@ function render(r){
       <div class="tags">
         <span class="tag score">#${i+1} · ${h.score}</span>
         <span class="tag">${esc(h.category)}</span>
-        <span class="tag">${esc(h.source)}</span>
+        ${h.genre ? `<span class="tag">${esc(h.genre)}</span>` : `<span class="tag">${esc(h.source)}</span>`}
         <span class="tag">${esc(h.date)}</span>
         ${h.title_hit ? '<span class="tag titlehit">标题命中</span>' : ''}
         ${(h.matched_terms||[]).slice(0,4).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}

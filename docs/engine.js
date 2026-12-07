@@ -327,13 +327,14 @@
 
   /* ---------------- 主检索 ---------------- */
   // 参数与 Python 端 search() 对齐
-  const DEFAULT = { k1: 2.0, b: 0.3, wTitle: 1.5, wBody: 1.0 };
+  const DEFAULT = { k1: 3.0, b: 0.9, wTitle: 6.0, wBody: 1.0 };
 
   S.search = function (query, opt) {
     opt = opt || {};
     const topk = opt.topk || 10;
     const mode = opt.mode || 'bm25f';
     const category = opt.category || null;
+    const genre = opt.genre || null;
     const usePhrase = opt.usePhrase !== false;
     const alpha = opt.alpha === undefined ? 0.6 : opt.alpha;
     const P = Object.assign({}, DEFAULT, opt.params || {});
@@ -398,6 +399,11 @@
         if (S.docs[d - 1].c !== category) cand.delete(d);
       }
     }
+    if (genre) {
+      for (const d of [...cand]) {
+        if ((S.docs[d - 1].g || '') !== genre) cand.delete(d);
+      }
+    }
     if (!cand.size) {
       return { plan, total: 0, hits: [], took_ms: performance.now() - t0 };
     }
@@ -451,6 +457,7 @@
         category: doc.c,
         source: doc.s,
         date: doc.d,
+        genre: doc.g || '',
         snippet: snippet(doc.b, matched),
         matched_terms: matched,
         title_hit: matched.some(t => doc.t.includes(t)),
@@ -495,14 +502,20 @@
   S.stats = function () {
     let postings = 0;
     for (const t in S.postings) postings += S.postings[t].length;
-    const cats = {};
-    for (const d of S.docs) cats[d.c] = (cats[d.c] || 0) + 1;
+    const cats = {}, gens = {};
+    for (const d of S.docs) {
+      cats[d.c] = (cats[d.c] || 0) + 1;
+      const g = d.g || '未分类';
+      gens[g] = (gens[g] || 0) + 1;
+    }
     return {
       docs: S.docs.length,
       terms: Object.keys(S.postings).length,
       postings,
       avgdl: S.avgdl,
       categories: Object.entries(cats).map(([name, count]) => ({ name, count })),
+      genres: Object.entries(gens).map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count),
     };
   };
 
@@ -609,7 +622,7 @@
     const d = S.docs[id - 1];
     if (!d) return { error: 'not found' };
     return { doc_id: d.id, title: d.t, body: d.b, url: d.u,
-             category: d.c, source: d.s, date: d.d,
+             category: d.c, source: d.s, date: d.d, genre: d.g || '',
              len_title: d.lt, len_body: d.lb };
   };
 
