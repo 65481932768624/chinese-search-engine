@@ -61,25 +61,38 @@ def _genre_counts(docs):
     return [{"name": k, "count": v} for k, v in c.most_common()]
 
 
-def export_lsa(index, path, k=350):
-    """导出 LSA 矩阵，int8 量化。
+def export_lsa(index, path, k=550, min_df=3):
+    """导出 LSA 矩阵，int8 量化 + base64 编码。
 
-    为什么要量化：float32 的 1080×300 矩阵 + 1661×300 词投影约 6MB，
-    量化到 int8 后约 1.5MB。余弦相似度对数值精度不敏感，量化损失可忽略
-    （实测 top-10 重合度 21/22）。
+    真实语料有 1.7 万词表，词投影矩阵有 17171×550，即使量化成 int8 也有
+    9 MB+，转成 JSON 数字数组还要膨胀到 3 倍。两个压缩手段：
+    1. 只导出 df>=5 的词（约 2400 个）——概念邻居演示用不到生僻词；
+    2. int8 字节直接 base64，浏览器用 atob 解码成 Int8Array。
+    这样 lsa.json 从数十 MB 降到 2 MB 左右。
     """
+    import base64
+
     lsa = LSAIndex().build(index, k=k)
-    dv = np.round(lsa.doc_vec * 127).astype(np.int8)
-    terms = list(lsa.term_proj.keys())
-    mat = np.stack([lsa.term_proj[t] for t in terms])
-    norms = np.linalg.norm(mat, axis=1, keepdims=True)
-    norms[norms == 0] = 1
-    tp = np.round(mat / norms * 127).astype(np.int8)
+    dv = np.clip(np.round(lsa.doc_vec * 127), -127, 127).astype(np.int8)
+
+    terms = [t for t in lsa.term_proj if index.df(t) >= min_df]
+    terms.sort(key=lambda t: (-index.df(t), t))
+    if terms:
+        mat = np.stack([lsa.term_proj[t] for t in terms])
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        norms[norms == 0] = 1
+        tp = np.clip(np.round(mat / norms * 127), -127, 127).astype(np.int8)
+    else:
+        tp = np.zeros((0, k), dtype=np.int8)
+
     data = {
         "k": lsa.k, "doc_ids": lsa.doc_ids, "scale": 127,
-        "doc_vec": dv.tolist(), "term_list": terms, "term_proj": tp.tolist(),
-        "term_idf": {t: round(v, 5) for t, v in lsa.term_idf.items()},
+        "doc_vec_b64": base64.b64encode(dv.tobytes()).decode("ascii"),
+        "term_list": terms,
+        "term_proj_b64": base64.b64encode(tp.tobytes()).decode("ascii"),
+        "term_idf": {t: round(lsa.term_idf.get(t, 0), 5) for t in terms},
         "explained": lsa.explained, "singular_top": lsa.singular_values[:10],
+        "pruned": {"min_df": min_df, "terms": len(terms), "vocab": len(lsa.term_proj)},
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, separators=(",", ":"))
@@ -130,7 +143,7 @@ def main():
     print("  index.json   %.2f MB" % size(p))
 
     p = os.path.join(out, "lsa.json")
-    lsa = export_lsa(idx, p, k=350)
+    lsa = export_lsa(idx, p, k=500)
     print("  lsa.json     %.2f MB (k=%d, explained %.3f)" % (size(p), lsa.k, lsa.explained))
 
     p = os.path.join(out, "related.json")

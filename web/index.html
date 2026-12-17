@@ -56,6 +56,13 @@
   .hit h3 a:hover{color:var(--accent)}
   .url{font-size:12px;color:var(--fg2);font-family:var(--mono);margin-bottom:6px;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .url .host{color:var(--accent)}
+  .hist{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 0;font-size:12.5px}
+  .hist:empty{display:none}
+  .hist .lab{color:var(--fg2)}
+  .hchip{cursor:pointer;padding:3px 10px;border-radius:12px;background:var(--bg2);border:1px solid var(--line)}
+  .hchip:hover{border-color:var(--accent);color:var(--accent)}
+  .hclr{cursor:pointer;color:var(--fg2);margin-left:4px;text-decoration:underline}
   .snippet{color:var(--fg2);font-size:14px;margin:0}
   .snippet em{font-style:normal;background:var(--em-bg);color:var(--em);
     padding:1px 2px;border-radius:3px;font-weight:600}
@@ -174,7 +181,7 @@
 
   <div id="view-catalog" style="display:none">
     <h2 style="margin-top:0">语料库里有什么</h2>
-    <div class="hint">1080 篇文档、12 个领域。展开任一领域可看关键词与全部文档标题，点词即可检索。</div>
+    <div class="hint">展开任一领域可看关键词与全部文档标题，点词即可检索。语料为中文维基百科条目摘要，标题链接可跳到原文。</div>
     <div id="catout"><div class="loading">加载中…</div></div>
   </div>
 
@@ -183,6 +190,7 @@
       <input id="q" placeholder="输入关键词，可用 &quot;双引号&quot; 做短语精确查询" autocomplete="off" autofocus>
       <button type="submit">搜索</button>
     </form>
+    <div id="hist" class="hist"></div>
     <div class="toolbar">
       <span>打分：</span>
       <span class="chip on" data-mode="bm25f">BM25F</span>
@@ -204,7 +212,7 @@
 
   <div id="view-eval" style="display:none">
     <h2>离线评测</h2>
-    <div class="hint">45 条人工标注 query，标注基于文档主题而非关键词匹配。</div>
+    <div class="hint" id="evalhint">相关性按「核心词覆盖度」规则生成 —— 规则细节见下方说明。</div>
     <div id="evalout"><div class="loading">加载中…</div></div>
   </div>
 
@@ -240,10 +248,14 @@
     </div>
     <div id="lsastats" class="stats" style="margin-top:14px"></div>
     <form class="searchbar" id="semform" style="margin-top:14px">
-      <input id="semterm" placeholder="例如：倒排索引 / 碳中和 / 高血压" autocomplete="off">
+      <input id="semterm" placeholder="例如：高血压 / 足球 / 机器学习" autocomplete="off">
       <button type="submit">查看概念邻居</button>
     </form>
     <div id="semout"></div>
+  </div>
+
+  <div class="hint" style="margin:30px 0 12px">
+    语料来源：中文维基百科条目摘要（CC BY-SA 4.0）。每条结果的标题链接指向维基百科原文。
   </div>
 </div>
 
@@ -266,6 +278,7 @@ async function api(path){
 
 /* ---------------- 类目筛选 ---------------- */
 api('/api/stats').then(s => {
+  window.CORPUS_STATS = s;
   $('#cats').innerHTML = s.categories.map(c =>
     `<span class="chip" data-cat="${c.name}">${c.name} ${c.count}</span>`).join(' ');
   $$('#cats .chip').forEach(el => el.onclick = () => {
@@ -309,7 +322,34 @@ async function run(){
   if(my !== seq) return;
   render(r);
   loadRelated(q, my);
+  pushHist(q);
 }
+
+/* 最近搜索：存 localStorage，最多 8 条 */
+const HIST_KEY = 'minisearch.history.v1';
+function loadHist(){ try { return JSON.parse(localStorage.getItem(HIST_KEY)||'[]'); } catch(_) { return []; } }
+function saveHist(list){ try { localStorage.setItem(HIST_KEY, JSON.stringify(list)); } catch(_) {} }
+function pushHist(q){
+  const list = loadHist().filter(x => x !== q);
+  list.unshift(q);
+  saveHist(list.slice(0, 8));
+  renderHist();
+}
+function renderHist(){
+  const box = $('#hist'); if(!box) return;
+  const list = loadHist();
+  if(!list.length){ box.innerHTML = ''; return; }
+  box.innerHTML = `<span class="lab">最近搜索：</span>` +
+    list.map(q => `<span class="hchip" data-q="${escAttr(q)}">${esc(q)}</span>`).join('') +
+    `<span class="hclr" id="histclear">清空</span>`;
+  box.querySelectorAll('.hchip').forEach(el => el.onclick = () => {
+    $('#q').value = el.dataset.q; run();
+  });
+  const c = box.querySelector('#histclear');
+  if(c) c.onclick = () => { saveHist([]); renderHist(); };
+}
+window.addEventListener('load', renderHist);
+renderHist();
 
 /* 相关搜索：结果下方显示共现推荐词，点击直接再搜 */
 async function loadRelated(q, my){
@@ -348,7 +388,7 @@ function welcome(){
     <div style="text-align:center;margin-bottom:26px">
       <div class="big" style="font-size:34px;opacity:.35">⌕</div>
       <p style="margin:6px 0 0;color:var(--fg2);font-size:13.5px">
-        1080 篇中文语料 · 12 个领域 · 每个词都能点</p>
+        ${window.CORPUS_STATS ? window.CORPUS_STATS.docs + ' 篇真实语料 · ' + window.CORPUS_STATS.categories.length + ' 个领域 · ' : ''}点击标题可跳转原文</p>
     </div>
     ${groups.map(([cat, words]) => `
       <div style="margin-bottom:13px;display:flex;gap:10px;align-items:baseline">
@@ -417,8 +457,8 @@ function render(r){
   // 结果
   html += r.hits.map((h,i) => `
     <div class="hit">
-      <h3><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a></h3>
-      <div class="url">${esc(h.url)}</div>
+      <h3><a href="${escAttr(h.url||'')}" target="_blank" rel="noopener">${esc(h.title)}</a></h3>
+      <div class="url">${(()=>{ try { return `<span class="host">${esc(new URL(h.url).hostname)}</span> · 打开原文 ↗`; } catch(_) { return esc(h.url||''); } })()}</div>
       <p class="snippet">${h.snippet || esc(h.category)}</p>
       <div class="tags">
         <span class="tag score">#${i+1} · ${h.score}</span>
@@ -461,6 +501,7 @@ async function loadEval(){
   try{
     const [ev, ab] = await Promise.all([api('/api/eval'), api('/api/ablation')]);
     const a = ev.aggregate;
+    const eh = $('#evalhint'); if(eh) eh.textContent = `${ev.n_queries} 条 query，相关性按「核心词覆盖度」规则生成 —— 规则细节见下方说明。`;
     let h = `<div class="panel"><h4>核心指标（BM25F，${ev.n_queries} 条 query）</h4>
       <table><tr><th>P@5</th><th>P@10</th><th>R@10</th><th>R@50</th><th>MRR</th><th>MAP</th><th>NDCG@10</th></tr>
       <tr>${['P@5','P@10','R@10','R@50','MRR','MAP','NDCG@10']
@@ -683,9 +724,9 @@ function renderCatalog(d){
     const mx = Math.max(...d.df_histogram.map(x=>x.count));
     h += `<div class="panel"><h4>词项 df 分布</h4>
       <div class="hint" style="margin:0 0 10px">
-        df = 包含该词的文档数。语料扩充到 <b>12 个领域 1080 篇</b>后，分布形状明显改善：
-        模板词仍在 200+（跨领域通用），领域术语集中在 10-99，低频专名在个位数。
-        早期只有 8 个领域时，中间地带几乎空白、分布很不健康 —— 领域数直接决定了 df 分布的形状。</div>` +
+        df = 包含该词的文档数。真实语料呈典型的<b>长尾分布</b>：
+        绝大多数词只出现在少数条目中（左端），只有极少数通用词覆盖大量条目。
+        合成模板语料会因模板复用而出现「双峰」，真实条目不会。</div>` +
       d.df_histogram.map(x=>`<div class="hist-row">
         <span class="lb">${x.range}</span>
         <span class="bx"><i style="width:${(x.count/mx*100).toFixed(1)}%"></i></span>

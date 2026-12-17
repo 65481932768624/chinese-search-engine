@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data/index.pkl
 data/corpus.jsonl
+data/corpus_synth.jsonl
 _shots/
 server.log
 *.log

@@ -571,8 +571,10 @@ def load_jsonl(path):
 
 
 if __name__ == "__main__":
+    # 注意：默认语料是 se/real_corpus.py 抓来的真实维基百科条目（data/corpus.jsonl）。
+    # 这里的合成语料写到 corpus_synth.jsonl，避免不小心覆盖真实语料。
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    out = os.path.join(here, "data", "corpus.jsonl")
+    out = os.path.join(here, "data", "corpus_synth.jsonl")
     docs = build()
     save_jsonl(docs, out)
     print("docs:", len(docs), "->", out)

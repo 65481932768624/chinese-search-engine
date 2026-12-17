@@ -690,14 +690,32 @@
    * ============================================================ */
   let LSA = null;
 
+  function b64ToInt8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Int8Array(bytes.buffer);
+  }
+  function unpackRows(int8, rows, k) {
+    const out = new Array(rows);
+    for (let i = 0; i < rows; i++) out[i] = int8.subarray(i * k, (i + 1) * k);
+    return out;
+  }
+
   S.loadLSA = function (data) {
     const scale = data.scale || 127;
+    const k = data.k;
+    // 新版导出用 base64 压缩（真实语料词表 1.7 万，JSON 数组太大）；
+    // 旧版字段 doc_vec/term_proj 仍兼容。
+    let docVec = data.doc_vec, termProj = data.term_proj;
+    if (data.doc_vec_b64) docVec = unpackRows(b64ToInt8(data.doc_vec_b64), data.doc_ids.length, k);
+    if (data.term_proj_b64) termProj = unpackRows(b64ToInt8(data.term_proj_b64), data.term_list.length, k);
     LSA = {
-      k: data.k,
+      k: k,
       docIds: data.doc_ids,
-      docVec: data.doc_vec,          // n × k，int8
+      docVec: docVec,                // n × k，int8
       termList: data.term_list,
-      termProj: data.term_proj,      // m × k，int8
+      termProj: termProj,            // m × k，int8
       termIdx: new Map(data.term_list.map((t, i) => [t, i])),
       termIdf: data.term_idf,
       scale,

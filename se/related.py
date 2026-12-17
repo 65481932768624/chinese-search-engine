@@ -108,7 +108,10 @@ def _cooc_matrix(index, terms: List[str]) -> Dict[str, Dict[str, int]]:
 class RelatedSuggester:
     """相关搜索推荐器。构建时预计算全词表的共现，查询时直接查表。"""
 
-    def __init__(self, index, min_cooc: int = 2, max_terms: int = 1200):
+    # max_terms 1200 → 3000：真实语料词表 1.7 万，按 df 排序后第 1200 名的 df
+    # 已经到 7，像「高血压」(df=4) 这种很合理的查询词被截掉，推荐结果全空。
+    # 3000 能覆盖 df>=4 的词，构建约 1.3s（有缓存）。
+    def __init__(self, index, min_cooc: int = 2, max_terms: int = 3000):
         self.index = index
         # 复用 semantic.py 的碎片判据，否则推荐里会混进「在度」「排倒」这类伪词
         from .semantic import _is_noise

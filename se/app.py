@@ -149,7 +149,7 @@ def api_concepts():
     idx = ensure_index()
     lsa = getattr(idx, "_lsa", None)
     if lsa is None:
-        lsa = LSAIndex().build(idx, k=350)
+        lsa = LSAIndex().build(idx, k=500)
         idx._lsa = lsa
     t = (request.args.get("t") or "").strip()
     if not t:
