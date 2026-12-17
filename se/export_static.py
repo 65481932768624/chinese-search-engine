@@ -14,7 +14,7 @@ import sys
 import numpy as np
 
 from . import eval as E
-from .semantic import LSAIndex
+from .semantic import LSAIndex, _coarse_vocab
 
 
 def export_index(index, path):
@@ -61,12 +61,12 @@ def _genre_counts(docs):
     return [{"name": k, "count": v} for k, v in c.most_common()]
 
 
-def export_lsa(index, path, k=550, min_df=3):
+def export_lsa(index, path, k=400, min_df=5):
     """导出 LSA 矩阵，int8 量化 + base64 编码。
 
     真实语料有 1.7 万词表，词投影矩阵有 17171×550，即使量化成 int8 也有
     9 MB+，转成 JSON 数字数组还要膨胀到 3 倍。两个压缩手段：
-    1. 只导出 df>=5 的词（约 2400 个）——概念邻居演示用不到生僻词；
+    1. 只导出 df>=min_df 的词（本语料约 5 千个）——概念邻居演示用不到生僻词；
     2. int8 字节直接 base64，浏览器用 atob 解码成 Int8Array。
     这样 lsa.json 从数十 MB 降到 2 MB 左右。
     """
@@ -77,6 +77,7 @@ def export_lsa(index, path, k=550, min_df=3):
 
     terms = [t for t in lsa.term_proj if index.df(t) >= min_df]
     terms.sort(key=lambda t: (-index.df(t), t))
+    coarse = _coarse_vocab(index)
     if terms:
         mat = np.stack([lsa.term_proj[t] for t in terms])
         norms = np.linalg.norm(mat, axis=1, keepdims=True)
@@ -91,6 +92,9 @@ def export_lsa(index, path, k=550, min_df=3):
         "term_list": terms,
         "term_proj_b64": base64.b64encode(tp.tobytes()).decode("ascii"),
         "term_idf": {t: round(lsa.term_idf.get(t, 0), 5) for t in terms},
+        # 1 = 粗粒度 jieba.cut 能独立切出的词；0 = cut_for_search 才有的子词
+        # （如「半导」之于「半导体」），前端概念邻居展示时跳过。
+        "term_coarse": [1 if t in coarse else 0 for t in terms],
         "explained": lsa.explained, "singular_top": lsa.singular_values[:10],
         "pruned": {"min_df": min_df, "terms": len(terms), "vocab": len(lsa.term_proj)},
     }
@@ -143,7 +147,7 @@ def main():
     print("  index.json   %.2f MB" % size(p))
 
     p = os.path.join(out, "lsa.json")
-    lsa = export_lsa(idx, p, k=500)
+    lsa = export_lsa(idx, p, k=400)
     print("  lsa.json     %.2f MB (k=%d, explained %.3f)" % (size(p), lsa.k, lsa.explained))
 
     p = os.path.join(out, "related.json")

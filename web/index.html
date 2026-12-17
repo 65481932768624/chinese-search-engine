@@ -54,8 +54,9 @@
   .hit h3{margin:0 0 5px;font-size:17px;font-weight:600;line-height:1.4}
   .hit h3 a{color:var(--fg)}
   .hit h3 a:hover{color:var(--accent)}
-  .url{font-size:12px;color:var(--fg2);font-family:var(--mono);margin-bottom:6px;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .url{display:block;font-size:12px;color:var(--fg2);font-family:var(--mono);margin-bottom:6px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
+  .url:hover{color:var(--accent)}
   .url .host{color:var(--accent)}
   .hist{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 0;font-size:12.5px}
   .hist:empty{display:none}
@@ -310,7 +311,7 @@ $$('.chip[data-mode]').forEach(el => el.onclick = () => {
 let seq = 0;
 async function run(){
   const q = $('#q').value.trim();
-  if(!q){ $('#out').innerHTML = welcome(); return; }
+  if(!q){ syncUrl(''); $('#out').innerHTML = welcome(); return; }
   const my = ++seq;
   $('#out').innerHTML = '<div class="loading">检索中…</div>';
   const params = new URLSearchParams({q, k:10, mode:MODE});
@@ -323,7 +324,31 @@ async function run(){
   render(r);
   loadRelated(q, my);
   pushHist(q);
+  syncUrl(q);
 }
+
+/* URL 同步：?q=... 让搜索界面的地址可分享、可后退 */
+function syncUrl(q){
+  try{
+    const u = new URL(location.href);
+    if(q) u.searchParams.set('q', q); else u.searchParams.delete('q');
+    history.replaceState(null, '', u);
+  }catch(_){}
+}
+function searchFor(q, push){
+  $('#q').value = q;
+  try{
+    const u = new URL(location.href);
+    if(q) u.searchParams.set('q', q); else u.searchParams.delete('q');
+    if(push) history.pushState(null, '', u); else history.replaceState(null, '', u);
+  }catch(_){}
+  run();
+}
+window.addEventListener('popstate', () => {
+  const q = new URLSearchParams(location.search).get('q') || '';
+  $('#q').value = q;
+  run();
+});
 
 /* 最近搜索：存 localStorage，最多 8 条 */
 const HIST_KEY = 'minisearch.history.v1';
@@ -343,7 +368,7 @@ function renderHist(){
     list.map(q => `<span class="hchip" data-q="${escAttr(q)}">${esc(q)}</span>`).join('') +
     `<span class="hclr" id="histclear">清空</span>`;
   box.querySelectorAll('.hchip').forEach(el => el.onclick = () => {
-    $('#q').value = el.dataset.q; run();
+    searchFor(el.dataset.q, true);
   });
   const c = box.querySelector('#histclear');
   if(c) c.onclick = () => { saveHist([]); renderHist(); };
@@ -361,13 +386,12 @@ async function loadRelated(q, my){
     box.innerHTML = `<h4>相关搜索</h4>
       <div class="hint" style="margin:0 0 10px">基于语料中的词项共现挖掘，点一下直接检索</div>
       <div class="rel-chips">` +
-      rel.items.map(x=>`<a href="#" class="rel-chip" data-q="${esc(x.term)}">${esc(x.term)}<i>${x.score.toFixed(2)}</i></a>`).join('') +
+      rel.items.map(x=>`<a href="?q=${encodeURIComponent(x.term)}" class="rel-chip" data-q="${escAttr(x.term)}">${esc(x.term)}<i>${x.score.toFixed(2)}</i></a>`).join('') +
       `</div>`;
     $('#out').appendChild(box);
     box.querySelectorAll('.rel-chip').forEach(el => el.onclick = ev => {
       ev.preventDefault();
-      $('#q').value = el.dataset.q;
-      run();
+      searchFor(el.dataset.q, true);
     });
   }catch(e){ /* 推荐失败不影响主结果 */ }
 }
@@ -458,7 +482,7 @@ function render(r){
   html += r.hits.map((h,i) => `
     <div class="hit">
       <h3><a href="${escAttr(h.url||'')}" target="_blank" rel="noopener">${esc(h.title)}</a></h3>
-      <div class="url">${(()=>{ try { return `<span class="host">${esc(new URL(h.url).hostname)}</span> · 打开原文 ↗`; } catch(_) { return esc(h.url||''); } })()}</div>
+      <a class="url" href="${escAttr(h.url||'')}" target="_blank" rel="noopener">${(()=>{ try { return `<span class="host">${esc(new URL(h.url).hostname)}</span> · 打开原文 ↗`; } catch(_) { return esc(h.url||''); } })()}</a>
       <p class="snippet">${h.snippet || esc(h.category)}</p>
       <div class="tags">
         <span class="tag score">#${i+1} · ${h.score}</span>
@@ -489,8 +513,7 @@ document.addEventListener('click', e => {
   e.preventDefault();
   const q = el.dataset.q;
   if(!q) return;
-  $('#q').value = q;
-  run();
+  searchFor(q, true);
 });
 
 /* ---------------- 评测 ---------------- */
@@ -783,13 +806,14 @@ function renderCatalog(d){
       ['search','catalog','eval','index','semantic','correct'].forEach(k => {
         $('#view-' + k).style.display = (k === 'search') ? '' : 'none';
       });
-      $('#q').value = dd.title;
-      run();
+      searchFor(dd.title, true);
     }).catch(()=>{});
   });
 }
 
-$('#out').innerHTML = welcome();
+const q0 = new URLSearchParams(location.search).get('q');
+if(q0){ $('#q').value = q0; run(); }
+else{ $('#out').innerHTML = welcome(); }
 </script>
 </body>
 </html>

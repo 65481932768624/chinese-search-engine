@@ -327,7 +327,7 @@
 
   /* ---------------- 主检索 ---------------- */
   // 参数与 Python 端 search() 对齐
-  const DEFAULT = { k1: 3.0, b: 0.9, wTitle: 6.0, wBody: 1.0 };
+  const DEFAULT = { k1: 1.0, b: 0.7, wTitle: 3.0, wBody: 1.0 };
 
   S.search = function (query, opt) {
     opt = opt || {};
@@ -718,6 +718,7 @@
       termProj: termProj,            // m × k，int8
       termIdx: new Map(data.term_list.map((t, i) => [t, i])),
       termIdf: data.term_idf,
+      termCoarse: data.term_coarse || null,
       scale,
       explained: data.explained,
     };
@@ -799,6 +800,7 @@
       if (r === i) continue;
       const cand = LSA.termList[r];
       if (isNoise(cand)) continue;
+      if (LSA.termCoarse && LSA.termCoarse[r] === 0) continue;
       const b = LSA.termProj[r];
       let dot = 0, bn = 0;
       for (let j = 0; j < LSA.k; j++) { dot += a[j] * b[j]; bn += b[j] * b[j]; }

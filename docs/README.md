@@ -6,16 +6,15 @@
 
 | 文件 | 作用 |
 |---|---|
-| `index.html` | 与 Flask 版同一套 UI，数据源换成浏览器引擎 |
+| `index.html` | 与 Flask 版同一套 UI，数据源换成浏览器引擎；支持 `?q=` 深链 |
 | `engine.js` | 检索引擎 JS 移植：分词、BM25F、位置索引短语查询、摘要高亮、LSA、相关搜索、纠错 |
-| `data/index.json` | 预导出的倒排索引（632 文档 / 16,991 词项 / 59,403 postings，2.02 MB） |
-| `data/lsa.json` | LSA 矩阵（k=500，int8 + base64，词表裁剪到 df≥3，3.23 MB） |
-| `data/related.json` | 相关搜索共现表（3000 词，0.67 MB） |
+| `data/index.json` | 预导出的倒排索引（634 文档 / 34,576 词项 / 147,254 postings，5.11 MB） |
+| `data/lsa.json` | LSA 矩阵（k=400，int8 + base64，词表裁剪到 df≥5，3.21 MB） |
+| `data/related.json` | 相关搜索共现表（5000 词，1.12 MB） |
 | `data/eval.json` | Python 端预计算的评测指标（53 条 query，0.01 MB） |
 
-语料是 632 篇中文维基百科条目摘要，每条结果带真实链接
-`https://zh.wikipedia.org/?curid=<pageid>`，点标题可跳转原文。
-语料许可：CC BY-SA 4.0。
+语料是 634 篇中文维基百科条目（正文前 1200 字），每条结果带真实链接
+`https://zh.wikipedia.org/?curid=<pageid>`。许可：CC BY-SA 4.0。
 
 ## 本地预览
 
@@ -25,13 +24,12 @@ python -m http.server 8080
 # 打开 http://127.0.0.1:8080/docs/
 ```
 
-不能直接双击 `index.html` —— 浏览器对 `file://` 的 `fetch` 有跨域限制，
-会读不到 `data/*.json`。
+不能直接双击 `index.html` —— 浏览器对 `file://` 的 `fetch` 有跨域限制。
 
 ## 与 Python 版的一致性
 
-JS 端分词器用「词典最大正向匹配」近似 jieba，BM25F / BM25 / TF-IDF 打分公式逐项对齐。
-对拍时 top-10 结果高度一致，差异主要来自分词切分不同与 LSA 的 int8 量化。
+JS 端分词器用「词典最大正向匹配」近似 jieba，BM25F 默认超参同 Python（k1=1.0, b=0.7,
+w_title=3.0）。对拍时 top-10 结果高度一致，差异主要来自分词切分不同与 LSA 的 int8 量化。
 
 ## 移植时踩的坑
 

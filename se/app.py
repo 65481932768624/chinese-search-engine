@@ -149,7 +149,7 @@ def api_concepts():
     idx = ensure_index()
     lsa = getattr(idx, "_lsa", None)
     if lsa is None:
-        lsa = LSAIndex().build(idx, k=500)
+        lsa = LSAIndex().build(idx, k=400)
         idx._lsa = lsa
     t = (request.args.get("t") or "").strip()
     if not t:
@@ -274,6 +274,9 @@ def api_suggest():
     return jsonify({"suggestions": list(dict.fromkeys(out))[:6]})
 
 
+_CAT_CACHE = {}
+
+
 @app.get("/api/catalog")
 def api_catalog():
     """语料库总览：类目、每个类目的高频词项、全部文档清单。
@@ -282,6 +285,8 @@ def api_catalog():
     只取标题词 —— 标题最能代表文档主题，正文词噪声大。
     """
     idx = ensure_index()
+    if "v" in _CAT_CACHE:
+        return jsonify(_CAT_CACHE["v"])
     # 语料是用句式模板合成的，模板骨架词（"本文""给出""视角""入门"）
     # 会污染关键词统计。它们不是领域内容词，展示时必须剔除，
     # 否则"计算机领域关键词"会退化成"分析 方法 实践 指南"这种废话。
@@ -344,10 +349,10 @@ def api_catalog():
     # cut_for_search 会切出"受青训""率有"这类跨词边界碎片。
     # 判据：粗粒度 cut() 切不出这个词，就说明它不是独立成词的词，
     # 只是细粒度分词为了召回而产出的片段，展示时应过滤。
-    coarse_vocab = set()
-    for d in idx.docs.values():
-        coarse_vocab.update(T.tokenize_for_query(d.title))
-        coarse_vocab.update(T.tokenize_for_query(d.body))
+    # 复用 semantic 里按 index 缓存的粗粒度词表（全文本 634 篇用 jieba 跑一遍约几秒，
+    # 每次请求重算会导致「能搜什么」页首次打开非常慢）
+    from .semantic import _coarse_vocab
+    coarse_vocab = _coarse_vocab(idx)
 
     def is_real_word(t):
         return t in coarse_vocab and len(t) >= 2 and not is_template(t)
@@ -397,7 +402,7 @@ def api_catalog():
     # 全库词项规模（用于展示"词表有多大"）
     vocab_by_df = sorted(
         ((t, idx.df(t)) for t in idx.vocab), key=lambda x: -x[1])
-    return jsonify({
+    payload = {
         "total_docs": idx.n_docs,
         "total_terms": len(idx.vocab),
         "total_postings": sum(len(v) for v in idx.postings.values()),
@@ -410,7 +415,9 @@ def api_catalog():
         # df 分布直方图：展示语料的长尾特性（少数词高频、大量词低频），
         # 比列"最稀有词"更有信息量 —— 后者必然是分词碎片。
         "df_histogram": _df_histogram(idx),
-    })
+    }
+    _CAT_CACHE["v"] = payload
+    return jsonify(payload)
 
 
 def _df_histogram(idx):
@@ -441,8 +448,10 @@ def main():
     get_testset()
     print("docs=%d terms=%d postings=%d" %
           (STATS["docs"], STATS["terms"], STATS["postings"]))
-    # 后台预热消融缓存：lsa_k_sweep 要跑 9 次 SVD，首次请求约 9 秒
+    # 三个后台预热线程互不阻塞：消融（多次 SVD，最慢）、相关搜索（5000 词共现）、目录。
     threading.Thread(target=_warm_ablation, daemon=True).start()
+    threading.Thread(target=_warm_related, daemon=True).start()
+    threading.Thread(target=_warm_catalog, daemon=True).start()
     app.run(host="127.0.0.1", port=8000, debug=False)
 
 
@@ -462,6 +471,22 @@ def _warm_ablation():
         }
     except Exception as e:
         print("warm ablation failed:", e)
+
+
+def _warm_related():
+    try:
+        from .related import get_suggester
+        get_suggester(ensure_index())
+    except Exception as e:
+        print("warm related failed:", e)
+
+
+def _warm_catalog():
+    try:
+        with app.test_request_context("/api/catalog"):
+            api_catalog()
+    except Exception as e:
+        print("warm catalog failed:", e)
 
 
 if __name__ == "__main__":

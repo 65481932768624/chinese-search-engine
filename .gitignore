@@ -3,6 +3,8 @@ __pycache__/
 data/index.pkl
 data/corpus.jsonl
 data/corpus_synth.jsonl
+data/corpus_intro_backup.jsonl
+data/wiki_cache.jsonl
 _shots/
 server.log
 *.log

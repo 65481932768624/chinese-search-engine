@@ -25,9 +25,11 @@
 - 正文截断到 MAX_BODY 字符，控制静态站点的 JSON 体积。
 """
 import argparse
+import http.client
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -36,7 +38,7 @@ import urllib.request
 API = "https://zh.wikipedia.org/w/api.php"
 UA = ("MiniSearchCoursework/1.0 "
       "(https://github.com/65481932768624/chinese-search-engine; coursework)")
-MAX_BODY = 900
+MAX_BODY = 1200
 BATCH = 20
 SLEEP = 0.35
 
@@ -192,19 +194,43 @@ TITLES = {
 }
 
 
+# 每线程复用一个 HTTPS 长连接。之前的实现每次请求都 urlopen（新建连接），
+# 本机到 zh.wikipedia.org 的连接建立很慢，632 个标题要十几分钟；
+# 复用连接后每个请求只有传输时间，快一个数量级。
+_TLS = threading.local()
+
+
+def _conn():
+    c = getattr(_TLS, "conn", None)
+    if c is None:
+        c = http.client.HTTPSConnection("zh.wikipedia.org", timeout=30)
+        _TLS.conn = c
+    return c
+
+
 def _request(params):
     qs = urllib.parse.urlencode(params)
-    req = urllib.request.Request(API + "?" + qs, headers={"User-Agent": UA})
+    path = "/w/api.php?" + qs
     last = None
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                data = json.loads(r.read().decode("utf-8"))
+            c = _conn()
+            c.request("GET", path, headers={"User-Agent": UA, "Connection": "keep-alive"})
+            r = c.getresponse()
+            body = r.read()
+            if r.status != 200:
+                raise RuntimeError("HTTP %d" % r.status)
+            data = json.loads(body.decode("utf-8"))
             if "error" in data:
                 raise RuntimeError(data["error"])
             return data
         except Exception as e:  # noqa: BLE001 —— 网络错误统一重试
             last = e
+            try:
+                _conn().close()
+            except Exception:
+                pass
+            _TLS.conn = None
             time.sleep(1.5 * (attempt + 1))
     raise last
 
@@ -234,56 +260,138 @@ def _is_disambig(title, extract):
     return ("可以指" in head) or ("可能指" in head) or ("消歧义" in title)
 
 
-def fetch_docs(per_category=None, verbose=True):
-    """抓取所有领域，返回 doc dict 列表（doc_id 连续编号）。"""
-    docs, seen = [], set()
-    for cat, titles in TITLES.items():
-        uniq = list(dict.fromkeys(titles))
-        got = 0
-        for i in range(0, len(uniq), BATCH):
-            batch = uniq[i:i + BATCH]
-            data = _query({
-                "prop": "extracts|revisions", "exintro": "1", "explaintext": "1",
-                "exlimit": "max", "rvprop": "timestamp", "titles": "|".join(batch),
-                "redirects": "1",
-            })
-            for p in data.get("query", {}).get("pages", []):
-                if p.get("missing") or p.get("invalid"):
+def _fetch_one(title):
+    """抓单个条目，返回 page dict 或 None。
+
+    为什么不用 exintro：用导语时 632 篇里「碳中和」只出现 1 篇（它自己），
+    长尾词太稀疏，相关搜索全空。改成抓完整正文并截前 1200 字
+    （API 的 exchars 上限是 1200）。整篇提取一次只能拿一个标题
+    （exlimit 会被强制为 1），所以逐条并发请求。
+    """
+    data = _query({
+        "prop": "extracts|revisions", "explaintext": "1", "exchars": "1200",
+        "rvprop": "timestamp", "titles": title, "redirects": "1",
+    })
+    pages = data.get("query", {}).get("pages", [])
+    if not pages:
+        return None
+    p = pages[0]
+    if p.get("missing") or p.get("invalid") or not p.get("pageid"):
+        return None
+    return p
+
+
+def _cache_path():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "data", "wiki_cache.jsonl")
+
+
+def _load_cache():
+    """每条抓取结果都追加进 cache 文件，重跑时跳过 —— 网络时不时超时，
+    没有断点续传的话跑一半失败就得从头再来（真的踩过）。"""
+    cache = {}
+    path = _cache_path()
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
                     continue
-                pid = p.get("pageid")
-                extract = _clean_text(p.get("extract", ""))
-                if not pid or pid in seen or _is_disambig(p.get("title", ""), extract):
-                    continue
-                seen.add(pid)
-                rev = (p.get("revisions") or [{}])[0].get("timestamp", "")
-                title = p.get("title", "")
-                # 维基 API 的 variant=zh-cn 会把摘要转成简体，但页面标题仍是原文
-                # （「高血壓」「藥品」），导致标题与传统词都搜不到简体查询。
-                # 用 zhconv 统一成简体。
                 try:
-                    import zhconv
-                    title = zhconv.convert(title, "zh-cn")
-                    extract = zhconv.convert(extract, "zh-cn")
+                    o = json.loads(line)
+                    cache[o["title"]] = o["page"]
                 except Exception:
                     pass
-                docs.append({
-                    "doc_id": len(docs) + 1,
-                    "title": title,
-                    "body": extract,
-                    "url": "https://zh.wikipedia.org/?curid=%d" % pid,
-                    "category": cat,
-                    "source": "中文维基百科",
-                    "genre": "百科",
-                    "date": rev[:10] if rev else "",
-                })
-                got += 1
-                if per_category and got >= per_category:
-                    break
-            time.sleep(SLEEP)
-            if per_category and got >= per_category:
-                break
-        if verbose:
-            print("%-6s %3d 条" % (cat, got))
+    return cache
+
+
+def fetch_docs(per_category=None, verbose=True, workers=3):
+    """抓取所有领域，返回 doc dict 列表（doc_id 连续编号）。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    jobs = []
+    seen_title = set()
+    for cat, titles in TITLES.items():
+        for t in dict.fromkeys(titles):
+            if t in seen_title:
+                continue
+            seen_title.add(t)
+            jobs.append((cat, t))
+
+    cache = _load_cache()
+    todo = [ct for ct in jobs if ct[1] not in cache]
+    if verbose:
+        print("需要请求 %d 个条目（已有缓存 %d），%d 线程并发..." %
+              (len(todo), len(cache), workers), flush=True)
+    done = [0]
+    lock = threading.Lock()
+    cpath = _cache_path()
+    failed = [0]
+
+    def _job(ct):
+        title = ct[1]
+        p = cache.get(title)
+        if p is None:
+            try:
+                p = _fetch_one(title)
+            except Exception:
+                p = None
+            if p is None:
+                with lock:
+                    failed[0] += 1
+                return ct[0], None
+            with lock:
+                with open(cpath, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"title": title, "page": p}, ensure_ascii=False) + "\n")
+                cache[title] = p
+        with lock:
+            done[0] += 1
+            if verbose and done[0] % 50 == 0:
+                print("  ... %d/%d" % (done[0], len(todo)), flush=True)
+        return ct[0], p
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_job, todo))
+    if verbose:
+        print("本轮失败 %d 个（重跑会自动重试）" % failed[0])
+    results = [(ct[0], cache.get(ct[1])) for ct in jobs]
+
+    docs, seen = [], set()
+    per_cat = {}
+    for cat, p in results:
+        if p is None:
+            continue
+        pid = p.get("pageid")
+        extract = _clean_text(p.get("extract", ""))
+        if not pid or pid in seen or _is_disambig(p.get("title", ""), extract):
+            continue
+        seen.add(pid)
+        rev = (p.get("revisions") or [{}])[0].get("timestamp", "")
+        title = p.get("title", "")
+        # 维基 API 的 variant=zh-cn 会把摘要转成简体，但页面标题仍是原文
+        # （「高血壓」「藥品」），导致标题与传统词都搜不到简体查询。
+        # 用 zhconv 统一成简体。
+        try:
+            import zhconv
+            title = zhconv.convert(title, "zh-cn")
+            extract = zhconv.convert(extract, "zh-cn")
+        except Exception:
+            pass
+        if per_category and per_cat.get(cat, 0) >= per_category:
+            continue
+        docs.append({
+            "doc_id": len(docs) + 1,
+            "title": title,
+            "body": extract,
+            "url": "https://zh.wikipedia.org/?curid=%d" % pid,
+            "category": cat,
+            "source": "中文维基百科",
+            "genre": "百科",
+            "date": rev[:10] if rev else "",
+        })
+        per_cat[cat] = per_cat.get(cat, 0) + 1
+    if verbose:
+        for cat in TITLES:
+            print("%-6s %3d 条" % (cat, per_cat.get(cat, 0)))
     return docs
 
 

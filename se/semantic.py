@@ -192,6 +192,24 @@ class LSAIndex:
 # 例如「侧里」「对度」「在度」「为本」—— 都是「…侧 / 里…」这种切法产生的
 _FUNC_CHARS = set("的了在是为对与和及或也都就而把被从向于以之其这那哪个们上中下里外度")
 
+def _coarse_vocab(index):
+    """粗粒度 cut 能切出来的词集合（缓存到 index 上）。
+
+    索引词表来自 cut_for_search（细粒度），会包含「半导」「导体」这种
+    从「半导体」切出来的子词。粗粒度 cut 切不出的词，多半只是召回用的
+    子词碎片，展示概念邻居 / 相关推荐时应该排除。
+    """
+    v = getattr(index, "_coarse_vocab", None)
+    if v is None:
+        from . import text as T
+        v = set()
+        for d in index.docs.values():
+            v.update(T.tokenize_for_query(d.title))
+            v.update(T.tokenize_for_query(d.body))
+        index._coarse_vocab = v
+    return v
+
+
 def _is_noise(term: str, index) -> bool:
     """判断词项是不是分词碎片或无语义噪声。
 
@@ -204,8 +222,8 @@ def _is_noise(term: str, index) -> bool:
     3. 「文档频率低」—— 部分有效但边界模糊。碎片 df 通常 1-5，
        但真词「编码」df 也只有 4，单靠 df 分不开。
 
-    最终组合三条：数字/单字直接排除；df < 3 排除；**含虚词字**排除。
-    碎片由虚词粘连而成（侧+里、对+度），真词不会。这条最有效。
+    最终组合：数字/单字直接排除；df < 3 排除；粗粒度 cut 切不出排除；
+    虚词字占比过高排除。
     """
     import re
     if not term or len(term) < 2:
@@ -213,6 +231,9 @@ def _is_noise(term: str, index) -> bool:
     if re.search(r"[0-9]", term):
         return True
     if index.df(term) < 3:
+        return True
+    # 细粒度分词才会产生的子词（如「半导」之于「半导体」）不是词
+    if term not in _coarse_vocab(index):
         return True
     # 虚词字判据：碎片是「整词都由虚词字构成」或「虚词字占了大部分」
     # 不能简单用 any() —— 会误伤真词「碳中和」（含「中」「和」）、「有效性」

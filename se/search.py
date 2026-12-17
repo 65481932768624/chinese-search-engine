@@ -220,10 +220,12 @@ def _rrf(rank_lists, k=60):
 
 def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
            category=None, genre=None, use_phrase=True, alpha=0.6,
-           w_title=6.0, b=0.9, k1=3.0) -> dict:
+           w_title=3.0, b=0.7, k1=1.0) -> dict:
     """mode: bm25 | bm25f | tfidf | hybrid（分数融合）| rrf（名次融合）。
 
-    w_title / b / k1 仅对 bm25f 生效，默认值来自 eval.py 的网格搜索。
+    w_title / b / k1 仅对 bm25f 生效。当前默认值是在 634 篇维基全文中网格搜索得到的
+    （w=1.5~4 并列，取 3.0；b=0.7；k1=1.0）。旧语料上它们是 6.0 / 0.9 / 3.0，
+    换语料后必须重调 —— 详见 README。
     """
     plan = analyze(query, index)
     if not plan.terms and not plan.phrases:
@@ -275,7 +277,7 @@ def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
         from .semantic import LSAIndex
         lsa = getattr(index, "_lsa", None)
         if lsa is None:
-            lsa = LSAIndex().build(index, k=500)
+            lsa = LSAIndex().build(index, k=400)
             index._lsa = lsa
         # 关键：LSA 是语义召回，不能受 cand 限制。
         # cand 只含"命中查询词"的文档，若用它过滤，LSA 就退化成了关键词匹配，
@@ -301,7 +303,7 @@ def search(index: InvertedIndex, query: str, topk=10, mode="hybrid",
         from .semantic import LSAIndex
         lsa = getattr(index, "_lsa", None)
         if lsa is None:
-            lsa = LSAIndex().build(index, k=500)
+            lsa = LSAIndex().build(index, k=400)
             index._lsa = lsa
         bmf = dict(index.bm25f(term_list, k1=k1, b=b, w_title=w_title, topk=None))
         ls = dict(lsa.search(term_list, topk=None))
